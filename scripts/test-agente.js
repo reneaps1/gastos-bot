@@ -278,7 +278,7 @@ async function main() {
     const viejo = Date.now() - _interno.MEMORIA_TTL_MS - 1000
     _interno.guardarTurno('chat-4', 'vieja', 'respuesta vieja', viejo)
     check('a los 30 min se olvida', _interno.recordar('chat-4').length === 0, _interno.recordar('chat-4').length)
-    check('MAX_STEPS es 8', _interno.MAX_STEPS === 8, _interno.MAX_STEPS)
+    check('MAX_STEPS es 24 (una meta cabe: investigar y proponer)', _interno.MAX_STEPS === 24, _interno.MAX_STEPS)
   }
 
   console.log('\n=== I: el prompt sabe que dia es y en que quincena va ===')
@@ -342,7 +342,7 @@ async function main() {
   console.log('\n=== L: tope de tiempo total para una respuesta ===')
   {
     const { _interno } = require(path.join(SRC, 'financeAgent'))
-    check('el tope por default es 45 s', _interno.TOPE_MS === 45000, _interno.TOPE_MS)
+    check('el tope por default es 150 s', _interno.TOPE_MS === 150000, _interno.TOPE_MS)
 
     // DeepSeek cuelga mas que el tope: no se espera a su timeout.
     impl.deepseek = { isEnabled: () => true, complete: () => new Promise(resolve => setTimeout(() => resolve(null), 3000)) }
@@ -387,12 +387,12 @@ async function main() {
   const pideLineas = { content: JSON.stringify({ action: 'tool', tool: 'search_transactions', args: { period: 'current', type: 'Gasto' } }), finishReason: 'stop' }
   const vacio = { content: null, finishReason: 'stop' }
 
-  console.log('\n=== M: maxTokens 2000 y un reintento si DeepSeek viene vacio (2026-11-04) ===')
+  console.log('\n=== M: maxTokens 3000 y un reintento si DeepSeek viene vacio (2026-11-04) ===')
   {
     const vistos = guion([pideLineas, vacio, { content: JSON.stringify({ action: 'answer', answer: 'Saldos listos.' }), finishReason: 'stop' }])
     const r = await answer('Dame el listado de los saldos x línea de presupuesto', { senderName: 'Rene', chatId: 'chat-m' })
     check('contesta despues del reintento', r?.reply === 'Saldos listos.' && r?.provider === 'deepseek-agent', JSON.stringify(r))
-    check('pide 2000 tokens, no 900', vistos.every(v => v.opts?.maxTokens === 2000), JSON.stringify(vistos.map(v => v.opts)))
+    check('pide 3000 tokens (una docena de propuestas en un paso), no 900', vistos.every(v => v.opts?.maxTokens === 3000), JSON.stringify(vistos.map(v => v.opts)))
     check('el reintento pide una respuesta mas corta', /más corto/.test(vistos[2]?.ultimo || ''), vistos[2]?.ultimo)
     check('tres llamadas: herramienta, vacio, reintento', vistos.length === 3, vistos.length)
   }

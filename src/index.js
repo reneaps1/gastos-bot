@@ -66,6 +66,8 @@ const resumenDiario = require('./resumenDiario')
 const { lineasPara } = require('./sugerenciaLinea')
 const financeAgent = require('./financeAgent')
 const miloAcciones = require('./miloAcciones')
+const miloPlanes = require('./miloPlanes')
+const iniciativaMilo = require('./iniciativaMilo')
 const agenteWeb = require('./agenteWeb')
 const claude = require('./claude')
 const { clasificarMensaje } = require('./telegramRouting')
@@ -214,6 +216,72 @@ function empezarEscribiendo(chatId) {
   enviar()
   const intervalo = setInterval(enviar, 4500)
   return () => clearInterval(intervalo)
+}
+
+// Avance visible en un turno largo del agente (hasta 150 s cuando arma un
+// plan). "Escribiendo..." sigue todo el rato; pasados unos segundos aparece
+// UNA linea de avance que se va editando, y al final se convierte en la
+// respuesta. Una pregunta normal termina antes y nunca la ve.
+const AVANCE_ESPERA_MS = Number(process.env.MILO_AVANCE_MS) || 20000
+const AVANCE_CADA_MS = 8000
+function crearAvance(chatId) {
+  const inicio = Date.now()
+  let messageId = null
+  let ultimo = 0
+  let enVuelo = Promise.resolve()
+  let cerrado = false
+  return {
+    avisar(texto) {
+      const ahora = Date.now()
+      if (cerrado || ahora - inicio < AVANCE_ESPERA_MS || ahora - ultimo < AVANCE_CADA_MS) return
+      ultimo = ahora
+      enVuelo = enVuelo.then(async () => {
+        if (cerrado) return
+        if (messageId) {
+          await telegram.editMessageText(chatId, messageId, `⏳ ${texto}`, { plain: true })
+        } else {
+          const r = await telegram.sendTelegramMessage(chatId, `⏳ ${texto}`, null, { plain: true })
+          messageId = r?.data?.result?.message_id ?? null
+        }
+      }).catch(() => {})
+    },
+    // Convierte la linea de avance en la respuesta. false = no habia linea.
+    async terminar(textoFinal) {
+      cerrado = true
+      await enVuelo
+      if (!messageId) return false
+      const r = await telegram.editMessageText(chatId, messageId, textoFinal, { plain: true })
+      return Boolean(r?.ok)
+    },
+  }
+}
+
+// Manda lo que el agente contesto y lo que dejo para confirmar: un plan (un
+// mensaje, un boton para todo) o propuestas sueltas (cada una con sus botones).
+// Lo que se confirma es exactamente lo que se ve: el texto sale de lo guardado.
+async function enviarRespuestaDelAgente(chatId, agentResult, { replyTo = null, avance = null } = {}) {
+  const editado = avance ? await avance.terminar(agentResult.reply) : false
+  if (!editado) {
+    // Texto plano: la respuesta la redacto la IA y un "*" suelto no es formato.
+    await telegram.sendTelegramMessage(chatId, agentResult.reply, replyTo, { plain: true })
+  }
+  if (agentResult.plan?.id) {
+    const plan = await miloPlanes.detalle(agentResult.plan.id, chatId)
+    if (plan) {
+      await telegram.sendTelegramMessage(chatId, plan.texto, null, {
+        plain: true,
+        buttons: miloPlanes.botonesDePlan(plan.id, plan.acciones.length),
+      })
+    }
+  }
+  for (const accionId of agentResult.acciones || []) {
+    const resumen = await miloAcciones.resumenDe(accionId)
+    if (!resumen) continue
+    await telegram.sendTelegramMessage(chatId, resumen, null, {
+      plain: true,
+      buttons: miloAcciones.botonesDeAccion(accionId),
+    })
+  }
 }
 
 function formatTelegramDate(date) {
@@ -1039,6 +1107,107 @@ async function handleAccionCallback(callback, accion, accionId) {
   )
 }
 
+// px:<id> confirma TODO el plan, pr:<id> lo separa para revisar cambio por
+// cambio y pz:<id> lo cancela (src/miloPlanes.js). Como en las acciones
+// sueltas, aqui solo se edita el mensaje: mismo chat, vigente, un toque y quien
+// puede confirmar se validan contra la base.
+async function handlePlanCallback(callback, accion, planId) {
+  const plan = await miloPlanes.detalle(planId, callback.chatId).catch(() => null)
+  const encabezado = plan ? `${plan.texto}\n\n` : ''
+
+  const user = await resolveMiloUser(callback).catch(() => null)
+  const quien = { telegramUserId: callback.telegramUserId, esAdmin: miloAcciones.esAdministrador(user?.nombre) }
+  const motivo = await miloPlanes.motivoParaNoConfirmar(planId, callback.chatId, quien).catch(() => null)
+  if (motivo) {
+    await telegram.sendTelegramMessage(callback.chatId, motivo, callback.messageId, { plain: true })
+    return
+  }
+
+  if (accion === miloPlanes.PREFIJO_CANCELAR_PLAN) {
+    const r = await miloPlanes.cancelar({ planId, chatId: callback.chatId, quien })
+    if (r.ok) memoriaMilo.guardarTurno(callback.chatId, `(tocó Cancelar en el plan #${planId})`, r.texto, Date.now(), { autor: callback.telegramUserId })
+    await telegram.editMessageText(callback.chatId, callback.messageId, `${encabezado}${r.texto}`, { plain: true })
+    return
+  }
+
+  if (accion === miloPlanes.PREFIJO_REVISAR_PLAN) {
+    const r = await miloPlanes.desglosar({ planId, chatId: callback.chatId, quien })
+    await telegram.editMessageText(callback.chatId, callback.messageId, r.ok ? r.texto : `${encabezado}${r.texto}`, { plain: true })
+    for (const a of r.acciones || []) {
+      await telegram.sendTelegramMessage(callback.chatId, a.resumen, null, { plain: true, buttons: miloAcciones.botonesDeAccion(a.id) })
+    }
+    return
+  }
+
+  // Confirmar todo. Son varias llamadas al dashboard (que puede estar
+  // despertando): el mensaje va diciendo por cual va.
+  const titulo = plan ? `Plan: ${plan.meta}` : 'Plan'
+  await telegram.editMessageText(callback.chatId, callback.messageId, `${titulo}\n\n⏳ Aplicando…`, { plain: true })
+  let ultimoAviso = 0
+  const r = await miloPlanes.confirmar({
+    planId,
+    chatId: callback.chatId,
+    userId: user?.id ?? null,
+    actor: user?.nombre || callback.senderName || 'telegram',
+    canal: 'telegram',
+    quien,
+    onAvance: async (hechas, total) => {
+      // Telegram limita las ediciones seguidas del mismo mensaje.
+      if (Date.now() - ultimoAviso < 2500 || hechas === total) return
+      ultimoAviso = Date.now()
+      await telegram.editMessageText(callback.chatId, callback.messageId, `${titulo}\n\n⏳ Aplicando ${hechas} de ${total}…`, { plain: true })
+    },
+  })
+  memoriaMilo.guardarTurno(callback.chatId, `(tocó Confirmar todo en el plan #${planId})`, r.texto, Date.now(), { autor: callback.telegramUserId })
+  await telegram.editMessageText(
+    callback.chatId,
+    callback.messageId,
+    // Aplicado: el resultado ya enumera cada cambio. Si no se pudo, se deja el
+    // plan a la vista con lo que paso.
+    r.ok || r.parcial ? r.texto : `${encabezado}${r.texto}`,
+    // Parcial o fallido: el mismo boton reintenta desde el paso que fallo.
+    { plain: true, ...(r.reintentable ? { buttons: miloPlanes.botonesDePlan(planId) } : {}) },
+  )
+
+  if (miloPlanes.puedeContinuar(r)) await continuarDespuesDelPlan(callback, r, user)
+}
+
+// Lo que hace que un plan no sea el final de la platica: ya aplicado, el
+// agente VERIFICA leyendo de nuevo, reporta y, si dejo una etapa anotada
+// (crear las lineas de un periodo que acaba de existir), la propone. Sin esto
+// Milo proponia y se desentendia del resultado.
+async function continuarDespuesDelPlan(callback, r, user) {
+  const inicio = Date.now()
+  const dejarDeEscribir = empezarEscribiendo(callback.chatId)
+  const avance = crearAvance(callback.chatId)
+  const evento = miloPlanes.eventoDeContinuacion(r)
+  try {
+    const senderName = user?.nombre || callback.senderName
+    const resultado = await financeAgent.answer(evento, {
+      senderName,
+      chatId: callback.chatId,
+      autor: callback.telegramUserId,
+      canal: 'telegram',
+      // Sin registrarGasto: aqui no hay un mensaje del usuario que registrar.
+      acciones: { chatId: callback.chatId, userId: user?.id ?? null, solicitante: senderName, autor: callback.telegramUserId },
+      continuacionDe: r.plan,
+      onProgreso: texto => avance.avisar(texto),
+    })
+    if (resultado?.reply) await enviarRespuestaDelAgente(callback.chatId, resultado, { avance })
+    else await avance.terminar('Quedó aplicado. No pude verificarlo ahora; pregúntame "¿cómo quedó?" en un momento.')
+    logTelegramQA({
+      chatId: callback.chatId, ruta: resultado?.reply ? 'agente-continuacion' : 'agente-continuacion-fallo', inicio,
+      pregunta: `(plan #${r.plan.id} aplicado)`, respuesta: resultado?.reply,
+      herramientas: (resultado?.trace || []).map(t => t.tool), proveedor: resultado?.provider,
+    })
+  } catch (error) {
+    // El plan YA se aplico: que falle la verificacion no debe verse como error del plan.
+    console.error(`MILO_PLAN_CONTINUACION_ERROR: plan=${r.plan.id}: ${error.message}`)
+  } finally {
+    dejarDeEscribir()
+  }
+}
+
 async function handleBudgetCallback(callback) {
   // Acusar recibo primero: Telegram deja el boton en "cargando" ~10s si no se
   // contesta, aunque la accion ya haya corrido.
@@ -1057,6 +1226,12 @@ async function handleBudgetCallback(callback) {
     }
     if (entrenamientoPalabras.ACCIONES.has(accion)) {
       await entrenamientoPalabras.handleCallback(callback)
+      return
+    }
+
+    // Confirmar todo / revisar / cancelar un plan del agente (src/miloPlanes.js).
+    if (miloPlanes.PLANES_CALLBACK.has(accion)) {
+      await handlePlanCallback(callback, accion, txId)
       return
     }
 
@@ -1557,6 +1732,7 @@ app.post('/telegram/webhook', async (req, res) => {
       return reasignado
     }
 
+    const avance = crearAvance(message.chatId)
     let agentResult = null
     try {
       agentResult = await financeAgent.answer(message.text, {
@@ -1570,6 +1746,7 @@ app.post('/telegram/webhook', async (req, res) => {
         registrarGasto,
         reasignarGasto,
         acciones: { chatId: message.chatId, userId: user?.id ?? null, solicitante: senderName, autor: message.telegramUserId },
+        onProgreso: texto => avance.avisar(texto),
       })
     } catch (error) {
       console.error('Telegram finance agent error:', error)
@@ -1608,7 +1785,9 @@ app.post('/telegram/webhook', async (req, res) => {
     // Ya se registro y el bot ya mando la confirmacion con sus botones: un
     // "Anotado." del agente seria un mensaje de mas. Si el agente tiene algo
     // que agregar (una alerta, una propuesta), si se manda.
-    if ((registrado || reasignado) && agentResult && !(agentResult.acciones || []).length && String(agentResult.reply || '').length < 60) {
+    if ((registrado || reasignado) && agentResult && !(agentResult.acciones || []).length && !agentResult.plan && String(agentResult.reply || '').length < 60) {
+      // Si alcanzo a salir una linea de avance, no se queda en "⏳".
+      await avance.terminar(agentResult.reply || 'Anotado.')
       logTelegramQA({
         chatId: message.chatId, ruta: registrado ? 'gasto-agente' : 'reasignar-agente', inicio, pregunta: message.text, respuesta: registrado ? `registrado #${registrado.id}` : 'opciones de linea',
         herramientas: (agentResult.trace || []).map(t => t.tool), proveedor: agentResult.provider,
@@ -1617,18 +1796,7 @@ app.post('/telegram/webhook', async (req, res) => {
     }
 
     if (agentResult?.reply) {
-      // Texto plano: la respuesta la redacto la IA y un "*" suelto no es formato.
-      await telegram.sendTelegramMessage(message.chatId, agentResult.reply, message.messageId, { plain: true })
-      // Cada propuesta va en su propio mensaje con su resumen y sus botones:
-      // asi lo que se confirma es exactamente lo que se ve.
-      for (const accionId of agentResult.acciones || []) {
-        const resumen = await miloAcciones.resumenDe(accionId)
-        if (!resumen) continue
-        await telegram.sendTelegramMessage(message.chatId, resumen, null, {
-          plain: true,
-          buttons: miloAcciones.botonesDeAccion(accionId),
-        })
-      }
+      await enviarRespuestaDelAgente(message.chatId, agentResult, { replyTo: message.messageId, avance })
       logTelegramQA({
         // 'agente-plantilla': la IA trajo los datos pero no redacto; se
         // contesto con src/plantillasMilo.js. Cuenta como respuesta, no fallo.
@@ -1638,7 +1806,9 @@ app.post('/telegram/webhook', async (req, res) => {
       return
     }
 
-    await telegram.sendTelegramMessage(message.chatId, NO_PUDE_CONTESTAR, message.messageId)
+    if (!(await avance.terminar(NO_PUDE_CONTESTAR))) {
+      await telegram.sendTelegramMessage(message.chatId, NO_PUDE_CONTESTAR, message.messageId)
+    }
     logTelegramQA({ chatId: message.chatId, ruta: 'agente-fallo', inicio, pregunta: message.text, respuesta: NO_PUDE_CONTESTAR })
   } catch (error) {
     console.error('Telegram webhook error:', error)
@@ -1685,10 +1855,29 @@ app.get('/', async (req, res) => {
 agenteWeb.montar(app, {
   financeAgent,
   miloAcciones,
+  miloPlanes,
   findUserByName: nombre => db.findUserByName(nombre),
   logQA: logTelegramQA,
   memoriaMilo,
 })
+
+// Milo por iniciativa propia: arma el plan con el agente y lo manda al chat
+// del resumen. Sin autor: lo confirma cualquiera de ese chat (ya esta en la
+// lista blanca). Sin registrarGasto: no hay mensaje del usuario que registrar.
+function revisarIniciativa() {
+  const chatId = resumenDiario.chatDestino()
+  return iniciativaMilo.revisar({
+    chatId,
+    responder: (pregunta, { clave, meta }) => financeAgent.answer(pregunta, {
+      senderName: 'la familia',
+      chatId,
+      canal: 'telegram',
+      acciones: { chatId, userId: null, solicitante: 'Milo' },
+      iniciativa: { clave, meta },
+    }),
+    enviar: (chat, resultado) => enviarRespuestaDelAgente(chat, resultado),
+  })
+}
 
 app.post('/cron/resumen-diario', async (req, res) => {
   if (!resumenDiario.autorizado(req.get('X-Cron-Token'))) {
@@ -1697,6 +1886,10 @@ app.post('/cron/resumen-diario', async (req, res) => {
   }
   try {
     const r = await resumenDiario.enviar({ dry: req.query.dry === '1', forzar: req.query.forzar === '1' })
+    // Con el mismo disparador, Milo revisa si tiene algo que proponer por su
+    // cuenta (src/iniciativaMilo.js). Despues de contestar: el agente puede
+    // tardar mas de lo que el workflow espera, y su candado evita repetir.
+    if (req.query.dry !== '1') revisarIniciativa().catch(error => console.error('MILO_INICIATIVA_ERROR:', error.message))
     return res.status(r.ok ? 200 : 500).json(r)
   } catch (error) {
     console.error('RESUMEN_DIARIO_ERROR:', error)

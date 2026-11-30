@@ -11,7 +11,8 @@
 //     actualiza los movimientos ni las lineas que ya la usan y los totales se
 //     descuadran. Eso se queda en el dashboard (Admin de categorias).
 //   - Cambiar fechas o codigo de una quincena: mueve que movimientos caen en
-//     cada periodo. Se queda en Configuracion > Quincenas.
+//     cada periodo. Se queda en Configuracion > Quincenas. Lo que si se ofrece
+//     (2026-11-30) es AGREGAR un periodo despues del ultimo: no mueve nada.
 //   - La contraseña y el login.
 
 function crearTiposConfig(h) {
@@ -302,6 +303,57 @@ function crearTiposConfig(h) {
         // Solo las referencias: sin fechas ni codigo, la ruta no toca nada mas.
         await dashboardApi.llamar('PUT', `/api/quincenas/${payload.id}`, { body: payload.cambios, actor: ctx.actor, userId: ctx.userId })
         return { mensaje: `Listo: actualicé las referencias de ${payload.codigo}.`, resultado: { id: payload.id } }
+      },
+    },
+
+    // ---- Periodo nuevo ------------------------------------------------------------
+    // Solo ALTA, y solo despues del ultimo periodo cargado: no mueve ningun
+    // movimiento existente. Editar fechas o codigo sigue sin ofrecerse (ver el
+    // encabezado). Sin esto, al acabarse los periodos cargados toda fecha cae
+    // en "Sin quincena" y el bot deja de poder registrar gastos.
+    'quincena.crear': {
+      async preparar(args) {
+        const { sugerirSiguientePeriodo } = require('./preparacionQuincena')
+        const ultimo = await prisma.quincena.findFirst({ orderBy: { fechaFin: 'desc' } })
+        if (!ultimo) return { ok: false, error: 'No hay ningún periodo cargado para tomar de base. Créalo en Configuración → Períodos de pago.' }
+        const sugerido = sugerirSiguientePeriodo(ultimo)
+        const esFecha = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(`${v}T00:00:00.000Z`))
+
+        const m = /^q?\s*(\d{1,3})$/i.exec(String(args.code ?? '').trim())
+        const codigo = args.code ? (m ? `Q${m[1]}` : null) : sugerido.code
+        if (!codigo) return { ok: false, error: 'El código es como Q43. Mándalo en code.' }
+        const fechaInicio = args.start || sugerido.start
+        const fechaFin = args.end || sugerido.end
+        if (!esFecha(fechaInicio) || !esFecha(fechaFin)) return { ok: false, error: 'start y end van como YYYY-MM-DD.' }
+        if (fechaFin < fechaInicio) return { ok: false, error: 'end no puede ser antes de start.' }
+
+        const ultimoFin = new Date(ultimo.fechaFin).toISOString().slice(0, 10)
+        if (fechaInicio <= ultimoFin) {
+          return { ok: false, error: `Solo puedo agregar periodos después del último cargado (${ultimo.codigo}, termina el ${ultimoFin}). Cambiar o insertar periodos entre los que ya existen se hace en Configuración → Períodos de pago.` }
+        }
+        if (await prisma.quincena.findFirst({ where: { codigo } })) return { ok: false, error: `Ya existe el periodo ${codigo}.` }
+
+        const dias = Math.round((Date.parse(fechaFin) - Date.parse(fechaInicio)) / 86400000) + 1
+        if (dias > 45) return { ok: false, error: `Ese periodo duraría ${dias} días. Revisa las fechas.` }
+        const hueco = Math.round((Date.parse(fechaInicio) - Date.parse(ultimoFin)) / 86400000) - 1
+        const proyectada = !args.start && !args.end
+        return {
+          ok: true,
+          payload: { codigo, fechaInicio, fechaFin, tipo: 'QUINCENAL' },
+          resumen: [
+            `Crear periodo ${codigo}: del ${fechaInicio} al ${fechaFin} (${dias} días)`,
+            proyectada ? '• Fechas proyectadas con la regla de siempre; valídalas contra tu día de pago.' : null,
+            hueco > 0 ? `• Ojo: deja ${hueco} día(s) sin periodo después de ${ultimo.codigo}.` : null,
+          ].filter(Boolean).join('\n'),
+        }
+      },
+      async yaAplicada(payload) {
+        const fila = await prisma.quincena.findFirst({ where: { codigo: payload.codigo } })
+        return fila ? { mensaje: `El periodo ${payload.codigo} ya estaba creado.`, resultado: { id: fila.id } } : null
+      },
+      async ejecutar(payload, ctx) {
+        const r = await dashboardApi.llamar('POST', '/api/quincenas', { body: payload, actor: ctx.actor, userId: ctx.userId })
+        return { mensaje: `Listo: creé el periodo ${payload.codigo} (${payload.fechaInicio} al ${payload.fechaFin}).`, resultado: { id: r?.id ?? null } }
       },
     },
 

@@ -13,8 +13,9 @@
 //   ANTHROPIC_API_KEY  sin ella el proveedor esta apagado y el agente usa
 //                      DeepSeek como antes.
 //   CLAUDE_MODEL       default claude-sonnet-5-5
-//   CLAUDE_EFFORT      default low: preguntas y propuestas cortas. Con low el
-//                      modelo se salta el razonamiento en lo simple.
+//   CLAUDE_EFFORT      default low, para quien llame sin decir esfuerzo. El
+//                      agente manda el suyo en cada llamada (`effort`,
+//                      CLAUDE_EFFORT_AGENTE, default medium).
 //
 // Detalles del modelo que este archivo respeta:
 //   - En Sonnet 5.5 el razonamiento no se apaga con "disabled" (400). Se usa
@@ -33,8 +34,16 @@ const Anthropic = require('@anthropic-ai/sdk')
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5'
 const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT || 'low'
 const HOLGURA_RAZONAMIENTO = 2000
-// El agente tiene su propio tope total (45 s); una llamada no debe comerselo.
-const TIMEOUT_MS = Number(process.env.CLAUDE_TIMEOUT_MS) || 25000
+// El agente pide `medium` (CLAUDE_EFFORT_AGENTE en src/financeAgent.js) para
+// planear: razona mas, asi que necesita mas holgura que con `low`.
+const HOLGURA_RAZONAMIENTO_ALTA = 5000
+function holguraPara(effort) {
+  return effort === 'low' ? HOLGURA_RAZONAMIENTO : HOLGURA_RAZONAMIENTO_ALTA
+}
+// El agente tiene su propio tope total (150 s); una llamada no debe comerselo.
+// 60 s (antes 25, cuando el tope total era 45): un paso que planea una docena
+// de cambios tarda mas que uno que contesta una pregunta.
+const TIMEOUT_MS = Number(process.env.CLAUDE_TIMEOUT_MS) || 60000
 
 // La llave tal como debe verse: "sk-ant-" y sin espacios ni saltos de linea.
 // En produccion (2026-11-14) la variable traia pegado un comando curl completo:
@@ -109,17 +118,17 @@ function textoDe(response) {
 // `json` se acepta por compatibilidad con el contrato de DeepSeek: el prompt
 // del agente ya exige "SOLO un objeto JSON" y financeAgent rescata el objeto
 // si el modelo antepone una frase.
-async function completeDetallado(messages, { maxTokens = 500 } = {}) {
+async function completeDetallado(messages, { maxTokens = 500, effort = CLAUDE_EFFORT } = {}) {
   if (!isEnabled()) return { content: null, finishReason: null, tokens: null, error: 'sin ANTHROPIC_API_KEY' }
 
   const { system, messages: msgs } = convertir(messages)
   try {
     const response = await obtenerCliente().beta.messages.create({
       model: CLAUDE_MODEL,
-      max_tokens: maxTokens + HOLGURA_RAZONAMIENTO,
+      max_tokens: maxTokens + holguraPara(effort),
       ...(system ? { system } : {}),
       messages: msgs,
-      output_config: { effort: CLAUDE_EFFORT },
+      output_config: { effort },
       // Cachea el prefijo: cada paso del agente reenvia el mismo system
       // (herramientas incluidas) mas la conversacion, y la lectura de cache
       // cuesta una fraccion de la entrada normal.
@@ -171,5 +180,5 @@ module.exports = {
   isEnabled,
   completeDetallado,
   CLAUDE_MODEL,
-  _interno: { problemaDeLlave, mensajeSeguro, convertir, textoDe, HOLGURA_RAZONAMIENTO, CLAUDE_EFFORT, _reiniciarCliente: () => { cliente = null; avisado = false } },
+  _interno: { problemaDeLlave, mensajeSeguro, convertir, textoDe, HOLGURA_RAZONAMIENTO, holguraPara, CLAUDE_EFFORT, _reiniciarCliente: () => { cliente = null; avisado = false } },
 }

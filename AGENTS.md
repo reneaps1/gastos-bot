@@ -135,7 +135,9 @@ El proyecto esta en **Fase 8 / Fase 9**. Las fases pueden ejecutarse en paralelo
 | Con sugerida, el gasto se manda directo a la linea (boton para cambiarla) | en revision | `registrarGastoTelegram` en `src/index.js` |
 | Milo agente con acciones confirmadas: el agente propone cambios (`proponer_*`) y el boton Confirmar los aplica via la API del dashboard. PR 1: movimientos (registrar, editar, borrar) | en revision | `src/miloAcciones.js`, `src/dashboardApi.js`, migracion `20261113120000_milo_acciones` |
 | Agente con acciones: cortes de liquidez (nuevo, corregir, borrar) | en revision | `liquidez.*` en `src/miloAcciones.js`, `scripts/test-milo-liquidez.js` |
-| Agente con acciones: presupuesto (incl. traspasos), deudas y creditos, cuentas y configuracion | pendiente (PR 3-4) | mismo patron: un tipo nuevo en `TIPOS` de `src/miloAcciones.js` + su `proponer_*` |
+| Agente con acciones: presupuesto (incl. traspasos), deudas y creditos, cuentas y configuracion | cerrado (#150, #152, #153) | `src/miloAccionesPresupuesto.js`, `src/miloAccionesConfig.js`, `src/miloAccionesCierre.js`, `src/miloAccionesAhorroDeudas.js` |
+| Milo agente de verdad: metas, planes con un solo "Confirmar todo", continuacion tras confirmar e iniciativa propia | en revision | `src/miloPlanes.js`, `src/preparacionQuincena.js`, `src/iniciativaMilo.js`, `src/financeAgent.js`, migracion `20261130120000_milo_planes` |
+| Agente con tool use nativo de la API (hoy las herramientas van como JSON en texto) | pendiente | reescribe los dobles de `scripts/test-agente.js` y `scripts/test-milo-preguntas.js` |
 | Fase C (opcional): embeddings para sinonimos | pendiente | |
 
 ### Fase 9 — Issues
@@ -368,6 +370,9 @@ Piezas:
 | `pd:<tx>:<cat>` | crear linea; `0` = elegir categoria, id real = crearla |
 | `ax:<accion>` | confirmar una propuesta del agente (fila de `milo_acciones`, ver "Milo puede actuar") |
 | `ac:<accion>` | cancelar una propuesta del agente |
+| `px:<plan>` | confirmar TODO un plan del agente (fila de `milo_planes`, ver "Milo es un agente") |
+| `pr:<plan>` | revisar un plan uno por uno: cada cambio vuelve a su mensaje con `ax:`/`ac:` |
+| `pz:<plan>` | cancelar un plan |
 
 Reglas que no se pueden relajar:
 
@@ -483,8 +488,82 @@ El 2026-11-14 Milo pregunto "¿que saldo hay en BBVA?" y el "0" de respuesta nun
 - Son 12 vueltas y 30 minutos. La tabla no es un historial: se borra lo que tenga mas de 24 horas en cada escritura.
 - La base es respaldo, no requisito: si falla, Milo contesta igual con el cache y deja `MILO_MEMORIA_ERROR`.
 - Un gasto registrado tambien queda en la memoria ("200 super" y luego "cambia ese a 250").
-- El agente tiene prohibido pedir datos para algo que no puede guardar (presupuesto, deudas, configuracion: eso lo manda al dashboard). El corte de liquidez ya lo puede proponer.
+- El agente no pide datos para algo que no puede guardar. Desde el 2026-11-16 ya propone presupuesto, deudas y configuracion; lo unico que manda al dashboard es cambiar fechas o codigo de un periodo que ya existe, el tipo de una categoria y la contrasena.
 - Pruebas: `scripts/test-memoria-milo.js` y los casos HC1-HC4 de `scripts/test-telegram-flow.js`.
+
+#### Milo es un agente: metas, planes, continuacion e iniciativa (2026-11-30)
+
+El 2026-11-30 Rene pregunto "¿Puedes iniciar la Q40?" y Milo contesto "No puedo iniciar una quincena desde aqui... ¿Quieres que te ayude con alguno?". Tenia casi todas las herramientas y devolvio un menu. No era un problema de modelo sino de estructura: 8 pasos con una herramienta por paso, un tope de 3 propuestas con un boton cada una, un prompt que mandaba a preguntar ("pregunta que hacer con cada una", "lo que no este en tus herramientas, manda al dashboard"), y nada despues de Confirmar.
+
+Decisiones de Rene: **un plan de varios cambios se confirma con un solo boton**, **Milo toma la iniciativa**, y **que piense lo necesario** (un plan puede tardar 1 a 2 minutos).
+
+Lo que NO cambio: la IA solo deja filas pendientes; cada cambio lo aplica un toque humano y lo ejecuta `miloAcciones.confirmar` con la API del dashboard, su huella y sus estados. Un plan solo ordena acciones y las reclama juntas.
+
+**Planes (`src/miloPlanes.js`, tabla `milo_planes`).** Si en un turno el agente deja 2 o mas propuestas (o una con una etapa siguiente anotada), `financeAgent.answer` las junta en un plan y devuelve `plan` en vez de `acciones`. El chat recibe UN mensaje con el plan numerado (armado con el `resumen` guardado de cada accion) y tres botones:
+
+| Boton | Que hace |
+|---|---|
+| `px:` Confirmar todo | Reclama el plan con un `UPDATE` condicional y aplica cada accion en orden. Si una falla se DETIENE: el plan queda `parcial`, el mensaje dice en que paso y el mismo boton reintenta desde ahi (las ya aplicadas se saltan) |
+| `pr:` Revisar uno por uno | El plan pasa a `desglosado` (ya no se confirma en bloque) y cada cambio pendiente llega en su mensaje con `ax:`/`ac:` |
+| `pz:` Cancelar | Cancela lo pendiente; lo que ya se habia aplicado en un plan parcial se queda |
+
+- Una sola propuesta sigue saliendo con su boton de siempre, sin plan.
+- Tope de 30 cambios por plan. Un plan pedido dura 30 minutos; uno de iniciativa, 18 horas (se manda de noche). Lo que protege de aplicar algo viejo no es el reloj sino la huella de cada accion y las validaciones del dashboard.
+- En un grupo solo lo confirma quien lo pidio o un administrador (`MILO_ADMINS`), igual que las acciones sueltas. Un plan sin autor (web o iniciativa) lo confirma cualquiera del chat autorizado.
+
+**El bucle (`src/financeAgent.js`).** 24 pasos (antes 8) y 150 s (antes 45; `FINANCE_AGENT_DEADLINE_MS`). Un paso puede traer varias herramientas (`{"action":"tools","calls":[...]}`): las lecturas corren en paralelo y las `proponer_*` en serie, en el orden en que el plan se va a aplicar. Una llamada repetida no se vuelve a correr ni gasta paso. Claude razona con `effort` `medium` (`CLAUDE_EFFORT_AGENTE`) y su timeout por llamada subio a 60 s. Si se acaban los pasos o el tiempo con propuestas hechas, el plan se entrega con lo que haya.
+
+Mientras trabaja, Telegram mantiene "escribiendo..." y, pasados 20 s (`MILO_AVANCE_MS`), aparece una linea de avance ("Revisando que le falta a la quincena...") que se va editando y al final se convierte en la respuesta. En la web el tope es 75 s (`MILO_WEB_DEADLINE_MS`), porque el dashboard espera al bot 90 s.
+
+**El prompt.** Ante una meta: investiga, decide lo que tenga un default razonable (y lo dice), propone TODO en el mismo turno. Tiene prohibido contestar "no puedo" a secas o devolver un menu: si lo pedido al pie de la letra no existe, hace lo mas cercano que si sirve. Pregunta solo lo que nada mas el usuario sabe, todo junto al final, y aun asi propone lo que no depende de la respuesta.
+
+**"Iniciar una quincena" no existe como operacion**: una quincena empieza sola en su fecha. Lo que si existe es dejarla lista, que en el dashboard son pasos sueltos en cuatro pantallas. `get_period_readiness` (`src/preparacionQuincena.js`) los junta en una lectura: lineas que ya tiene, lineas que faltan, referencias, pendientes de la anterior, antiguedad del corte y periodos cargados.
+
+Las lineas que faltan se sacan de las DOS quincenas anteriores, porque lo mensual va una si y otra no. Cada candidata lleva su `pattern`:
+
+| `pattern` | Significa | El agente |
+|---|---|---|
+| `cada quincena` | estuvo en las dos anteriores | la propone |
+| `mensual, toca en esta` | estuvo hace dos quincenas y no en la anterior | la propone |
+| `solo en la anterior` | puntual, o mensual que no toca | la deja fuera y lo dice |
+| `null` | no hay historial de hace dos quincenas | decide por el nombre |
+
+Una serie recurrente que ya genero su ocurrencia en la quincena no se ofrece, y una serie MENSUAL que estuvo en la anterior tampoco. "Copiar presupuesto" NO es un endpoint nuevo: son N `presupuesto.crear` dentro de un plan, la misma ruta de siempre.
+
+Capacidades nuevas: `proponer_crear_periodo` (tipo `quincena.crear`, `POST /api/quincenas`; solo ALTA y solo despues del ultimo periodo cargado, con fechas proyectadas por la regla de `DEVELOPMENT_POLICY.md`) y `period` en `proponer_editar_movimiento` (pasar un movimiento a otra quincena sin cambiarle la fecha). Cambiar fechas o codigo de un periodo que ya existe sigue sin ofrecerse: mueve que movimientos caen en cada periodo.
+
+**Continuacion.** Aplicado un plan, el agente se vuelve a llamar con un evento de sistema (`miloPlanes.eventoDeContinuacion`): verifica leyendo de nuevo, reporta en pocas lineas y, si dejo una etapa anotada con `anotar_pendiente_del_plan` (las lineas de un periodo que acaba de crearse), propone el plan siguiente. A lo mas 3 vueltas por meta, y nunca tras un plan parcial o cancelado. En la web va en una peticion aparte (`accion: 'continuar'` en `POST /agente/web/planes/:id`), reclamada una sola vez.
+
+**Iniciativa (`src/iniciativaMilo.js`).** Con el mismo disparador del resumen diario, tres revisiones DETERMINISTAS (la IA no decide si se habla; solo arma el plan):
+
+| Clave | Cuando |
+|---|---|
+| `inicio:<Q>` | una quincena empieza mañana (o empezo hoy o ayer: GitHub atrasa los crons) y le faltan lineas que se repiten o referencias |
+| `cierre:<Q>` | una quincena ya termino y tiene lineas por resolver |
+| `periodos:<Q>` | quedan menos de 2 periodos cargados despues de hoy |
+
+La clave se aparta en `milo_planes` (UNIQUE) ANTES de llamar a la IA: un cron atrasado o repetido no manda dos veces el mismo plan. Si la IA no contesta, la clave se libera y el siguiente disparo lo intenta. A lo mas 2 motivos por corrida. `MILO_INICIATIVA=false` la apaga.
+
+Reglas que no se pueden relajar:
+
+- **Un plan no es una puerta trasera.** `px:`/`pr:`/`pz:` pasan por el secreto del webhook y la lista blanca como cualquier callback, y el plan se valida contra la base: mismo chat, pendiente, vigente, y quien puede confirmarlo. Un plan de otro chat contesta "no existe" sin mostrar su contenido.
+- **Un toque, una ejecucion**, tambien por plan. El segundo toque contesta "ya se habia aplicado".
+- **Si un cambio falla, lo que sigue NO se aplica.** Un plan a medias se dice a medias; nunca se reporta como hecho.
+- **La iniciativa solo propone.** Lo que manda es un plan pendiente, igual que cuando lo pide una persona.
+- **Solo Telegram y web.** WhatsApp sigue llamando al agente sin `acciones`: ni propone ni arma planes.
+
+Pruebas: `scripts/test-milo-planes.js` (planes, el bucle, continuacion, alta de periodos), `scripts/test-iniciativa-milo.js` (diagnostico e iniciativa), casos PL1-PL4 de `scripts/test-telegram-flow.js` y E2 de `scripts/test-agente-web.js`.
+
+| Variable | Donde | Default |
+|---|---|---|
+| `FINANCE_AGENT_DEADLINE_MS` | bot | `150000` |
+| `CLAUDE_EFFORT_AGENTE` | bot | `medium` |
+| `CLAUDE_TIMEOUT_MS` | bot | `60000` |
+| `MILO_AVANCE_MS` | bot | `20000` |
+| `MILO_WEB_DEADLINE_MS` | bot | `75000` |
+| `MILO_INICIATIVA` | bot | activa; `false` la apaga |
+
+Pendiente conocido: el boton "Copiar anterior" de la pantalla de Presupuesto copia de la quincena SIGUIENTE, no de la anterior (`PresupuestoAhoraLegacy.tsx` toma `quincenas[idx + 1]` de una lista ordenada de la mas vieja a la mas nueva), solo aparece con la quincena vacia y copia tambien las canceladas. Milo no lo usa.
 
 #### audit_log ya se escribe
 
@@ -574,7 +653,7 @@ Decision del dueño: el **agente** (`src/financeAgent.js`) usa **Claude Sonnet 5
 - `src/claude.js` tiene el mismo contrato que `deepseek.completeDetallado` (`{ content, finishReason, tokens, error }`, nunca lanza). El agente no sabe cual contesto.
 - **Respaldo**: si Claude falla con error (llave invalida, limite de uso, caida, rechazo de seguridad), el mismo paso se pide a DeepSeek y el resto de esa respuesta sigue con DeepSeek. Un vacio o un corte NO cambia de proveedor: usa el reintento "mas corto" de siempre. En los logs: `FINANCE_AGENT_RESPALDO`.
 - **Sin `ANTHROPIC_API_KEY` todo funciona como antes** (solo DeepSeek). Quitar la variable es la salida de emergencia.
-- Sonnet 5.5 rechaza con 400 `thinking: {type: "disabled"}` y `temperature`/`top_p`: no se mandan. Se usa el razonamiento adaptativo con `effort` `low` (`CLAUDE_EFFORT`) y se suman 2000 tokens de holgura a `max_tokens` porque el razonamiento cuenta contra ese tope. La respuesta se lee por tipo de bloque: puede empezar con un bloque `thinking` vacio.
+- Sonnet 5.5 rechaza con 400 `thinking: {type: "disabled"}` y `temperature`/`top_p`: no se mandan. Se usa el razonamiento adaptativo; desde el 2026-11-30 el agente pide `effort` `medium` (`CLAUDE_EFFORT_AGENTE`) porque con `low` se saltaba el razonamiento justo al planear. A `max_tokens` se le suma una holgura (2000 con `low`, 5000 con mas esfuerzo) porque el razonamiento cuenta contra ese tope. La respuesta se lee por tipo de bloque: puede empezar con un bloque `thinking` vacio.
 - Ante un rechazo de los filtros de seguridad, la API reintenta sola en otro modelo (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
 - Cache del prefijo (`cache_control` automatico): cada paso del agente reenvia el mismo system con las herramientas. `CLAUDE_USO` en los logs trae entrada, lecturas y escrituras de cache y salida por llamada, para medir el costo real.
 - Pruebas: `scripts/test-claude.js` (sin red).
@@ -583,7 +662,7 @@ Decision del dueño: el **agente** (`src/financeAgent.js`) usa **Claude Sonnet 5
 |---|---|---|
 | `ANTHROPIC_API_KEY` | `gastos-bot` y `milo-telegram-bot` | sin ella, solo DeepSeek |
 | `CLAUDE_MODEL` | opcional | `claude-sonnet-5-5` |
-| `CLAUDE_EFFORT` | opcional | `low` |
+| `CLAUDE_EFFORT` | opcional | `low` (para quien llame sin decir esfuerzo; el agente manda el suyo, `CLAUDE_EFFORT_AGENTE`, default `medium`) |
 
 Pendiente conocido: `/health` y el watchdog solo revisan a DeepSeek (`AI_PROVIDER_DOWN`). Una llave de Anthropic invalida no se ve ahi; se ve en `FINANCE_AGENT_RESPALDO` y `CLAUDE_ERROR` en los logs, y Milo sigue contestando con DeepSeek.
 

@@ -553,6 +553,7 @@ Entregables:
 - Resúmenes inteligentes.
 - Bot más útil.
 - Milo agente con acciones confirmadas (2026-11-13): desde Telegram el agente propone cualquier cambio (movimientos, presupuesto, deudas y créditos, liquidez, configuración) y solo se aplica con el botón Confirmar, usando la API del dashboard como única implementación y dejando rastro en `audit_log`. Ver "Milo puede actuar" en `AGENTS.md`.
+- Milo agente de verdad (2026-11-30): ante una meta ("deja lista la Q40") investiga, decide y propone el plan completo, que se confirma con un solo botón; aplicado el plan verifica y continúa, y toma la iniciativa al cambiar de quincena, al quedar un cierre pendiente o al acabarse los periodos cargados. Ver "Milo es un agente" en `AGENTS.md`.
 
 ### Créditos Y Deudas (Fase 8 - Decisión)
 

@@ -1004,6 +1004,11 @@ const TOOL_DEFINITIONS = [
     args: {},
   },
   {
+    name: 'get_period_readiness',
+    description: 'Qué le FALTA a una quincena para estar lista, en una sola llamada: si existe y cuándo empieza, las líneas que ya tiene, las líneas de las dos quincenas anteriores que no están en ella (missingFromPrevious, con monto, categoría y pattern: cada quincena, mensual que toca en esta, o solo en la anterior), lo que quedó por pagar en la anterior, sus referencias de ingreso/límite, la antigüedad del corte de liquidez y cuántos periodos quedan cargados. Úsala SIEMPRE que pidan iniciar, arrancar, abrir, preparar o dejar lista una quincena, y trae howTo con el cambio que corresponde a cada faltante.',
+    args: { period: '"siguiente" (default), "actual" o un código como Q40' },
+  },
+  {
     name: 'get_closing_status',
     description: 'Cierre de quincena: qué quincenas ya terminaron y siguen sin cerrar, y qué líneas de gasto necesitan una decisión (sin registrar, pendiente de pago o excedido), con lineId, monto y las opciones válidas para cada una.',
     args: {},
@@ -1023,7 +1028,19 @@ async function getClosingStatus() {
   }
 }
 
+// Que le falta a una quincena (src/preparacionQuincena.js). Default: la
+// siguiente; si no hay siguiente cargada, la actual.
+async function getPeriodReadiness(args = {}) {
+  const preparacion = require('./preparacionQuincena')
+  const pedido = String(args.period ?? '').trim()
+  let period = await resolvePeriod(pedido || 'siguiente')
+  if (!period && !pedido) period = await quincenaActual()
+  if (!period) return preparacion.sinPeriodo(prisma, pedido || 'siguiente')
+  return preparacion.diagnostico(prisma, period, await quincenaAnteriorA(period))
+}
+
 const TOOL_HANDLERS = {
+  get_period_readiness: getPeriodReadiness,
   get_money_status: getMoneyStatus,
   get_upcoming_payments: getUpcomingPayments,
   compare_periods: comparePeriods,
@@ -1055,8 +1072,8 @@ const WRITE_TOOL_DEFINITIONS = [
   },
   {
     name: 'proponer_editar_movimiento',
-    description: 'Propone CAMBIAR un movimiento existente: monto, descripción, fecha, categoría, forma de pago, estatus (Pagado/Pendiente) o línea (budgetLine="ninguna" la quita). Necesita el id: búscalo antes con search_transactions. Manda solo los campos que cambian. No se aplica hasta que el usuario toca Confirmar.',
-    args: { id: 'id del movimiento, requerido', amount: 'opcional', description: 'opcional', date: 'opcional', category: 'opcional', paymentMethod: 'opcional', status: 'Pagado|Pendiente opcional', budgetLine: 'opcional; "ninguna" para quitarla' },
+    description: 'Propone CAMBIAR un movimiento existente: monto, descripción, fecha, categoría, forma de pago, estatus (Pagado/Pendiente) línea (budgetLine="ninguna" la quita) o quincena (period). Necesita el id: búscalo antes con search_transactions. Manda solo los campos que cambian. No se aplica hasta que el usuario toca Confirmar.',
+    args: { id: 'id del movimiento, requerido', amount: 'opcional', description: 'opcional', date: 'opcional', category: 'opcional', paymentMethod: 'opcional', status: 'Pagado|Pendiente opcional', budgetLine: 'opcional; "ninguna" para quitarla', period: 'opcional: pasarlo a otra quincena sin cambiar la fecha ("siguiente", "Q40")' },
   },
   {
     name: 'proponer_borrar_movimiento',
@@ -1134,6 +1151,11 @@ const WRITE_TOOL_DEFINITIONS = [
     name: 'proponer_referencias_quincena',
     description: 'Propone fijar el ingreso de referencia y/o el límite de gasto de UNA quincena ("ninguna" la quita y se usa la general). No se aplica hasta que el usuario toca Confirmar.',
     args: { period: '"actual" (default), "siguiente" o código', income: 'monto o "ninguna", opcional', spendingLimit: 'monto o "ninguna", opcional' },
+  },
+  {
+    name: 'proponer_crear_periodo',
+    description: 'Propone AGREGAR un periodo (quincena) nuevo después del último cargado. Sin argumentos usa el código y las fechas sugeridas (get_period_readiness: periodsAhead.suggestedNext). Las líneas de un periodo que todavía no existe se proponen DESPUÉS de crearlo: anótalo con anotar_pendiente_del_plan. No se crea hasta que el usuario toca Confirmar.',
+    args: { code: 'código como Q43; default el que sigue', start: 'YYYY-MM-DD; default el día siguiente al último periodo', end: 'YYYY-MM-DD; default la fecha proyectada' },
   },
   {
     name: 'proponer_crear_usuario',
@@ -1218,6 +1240,7 @@ const WRITE_TOOL_HANDLERS = {
   proponer_crear_categoria: herramientaDePropuesta('categoria.crear'),
   proponer_editar_categoria: herramientaDePropuesta('categoria.editar'),
   proponer_referencias_quincena: herramientaDePropuesta('quincena.referencias'),
+  proponer_crear_periodo: herramientaDePropuesta('quincena.crear'),
   proponer_crear_usuario: herramientaDePropuesta('usuario.crear'),
   proponer_editar_usuario: herramientaDePropuesta('usuario.editar'),
   proponer_crear_forma_pago: herramientaDePropuesta('metodo_pago.crear'),
@@ -1305,11 +1328,19 @@ async function executeTool(name, args = {}, ctx = {}) {
   }
 }
 
+// La ejecuta financeAgent (no escribe nada: es la nota que el plan guarda
+// para su etapa siguiente). Aqui solo vive su definicion.
+const ANOTAR_DEFINITION = {
+  name: 'anotar_pendiente_del_plan',
+  description: 'Anota lo que falta hacer DESPUÉS de que el usuario confirme el plan de este turno, cuando un cambio depende de otro que todavía no se aplica (p. ej. "crear en Q43 las líneas de Q42" después de crear el periodo Q43). Al aplicarse el plan te llega un aviso con esta nota para que continúes.',
+  args: { note: 'qué sigue, con los datos necesarios para hacerlo, requerido' },
+}
+
 function getToolDefinitions({ acciones = false, registroDirecto = false } = {}) {
   if (!acciones) return TOOL_DEFINITIONS
   return registroDirecto
-    ? [...TOOL_DEFINITIONS, REGISTRO_DIRECTO_DEFINITION, REASIGNAR_DEFINITION, ...WRITE_TOOL_DEFINITIONS]
-    : [...TOOL_DEFINITIONS, ...WRITE_TOOL_DEFINITIONS]
+    ? [...TOOL_DEFINITIONS, REGISTRO_DIRECTO_DEFINITION, REASIGNAR_DEFINITION, ...WRITE_TOOL_DEFINITIONS, ANOTAR_DEFINITION]
+    : [...TOOL_DEFINITIONS, ...WRITE_TOOL_DEFINITIONS, ANOTAR_DEFINITION]
 }
 
 function esHerramientaDePropuesta(name) {
