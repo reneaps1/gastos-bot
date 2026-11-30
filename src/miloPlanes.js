@@ -237,6 +237,15 @@ async function confirmar({ planId, chatId, userId = null, actor = 'telegram', ca
   }
   plan = await recuperarSiAtorado(plan)
 
+  // Dashboard dormido: no se reclama ni se intenta nada; el plan se queda
+  // como esta y quien llama ofrece despertarlo (ver src/dashboardApi.js).
+  const dashboardApi = require('./dashboardApi')
+  const aplicable = ['pendiente', 'parcial'].includes(plan.estado) && plan.expiraEn > new Date()
+  if (aplicable && typeof dashboardApi.estaDespierto === 'function' && !(await dashboardApi.estaDespierto())) {
+    console.error(`MILO_DASHBOARD_DORMIDO: plan=${plan.id}: no se intento`)
+    return { ok: false, texto: `😴 ${miloAcciones.TEXTO_DORMIDO}`, reintentable: true, dormido: true }
+  }
+
   // Solo UNO de varios toques simultaneos pasa a 'ejecutando'.
   const reclamo = await prisma.miloPlan.updateMany({
     where: { id: plan.id, chatId: String(chatId), estado: { in: ['pendiente', 'parcial'] }, expiraEn: { gt: new Date() } },
@@ -256,7 +265,7 @@ async function confirmar({ planId, chatId, userId = null, actor = 'telegram', ca
     }
     const r = await miloAcciones.confirmar({ accionId: accion.id, chatId, userId, actor, canal, quien })
     if (!r.ok) {
-      fallo = { paso: i + 1, id: accion.id, resumen: primeraLinea(accion.resumen), error: String(r.texto || '').replace(/^❌\s*/, '') }
+      fallo = { paso: i + 1, id: accion.id, resumen: primeraLinea(accion.resumen), error: String(r.texto || '').replace(/^❌\s*/, ''), dormido: Boolean(r.dormido) }
       break
     }
     hechos.push({ id: accion.id, texto: String(r.texto || '').replace(/^✅\s*/, '') })
@@ -272,6 +281,16 @@ async function confirmar({ planId, chatId, userId = null, actor = 'telegram', ca
       data: { estado: 'parcial', resultado: { hechas: hechos.length, total, fallo } },
     })
     console.error(`MILO_PLAN_PARCIAL: id=${plan.id} hechas=${hechos.length}/${total} fallo=#${fallo.id}: ${fallo.error}`)
+    // Se durmio a medio plan: lo aplicado se dice, y lo demas se reintenta
+    // solo cuando despierte.
+    if (fallo.dormido) {
+      const texto = [
+        hechos.length ? `😴 Apliqué ${hechos.length} de ${total} y el dashboard se durmió. Lo que faltó NO se aplicó.` : `😴 ${miloAcciones.TEXTO_DORMIDO}`,
+        ...lista,
+        hechos.length ? 'Toca "Despertar el dashboard" y regresa: en cuanto despierte sigo desde ese paso.' : null,
+      ].filter(Boolean).join('\n')
+      return { ok: false, texto: recortar(texto), reintentable: true, parcial: hechos.length > 0, dormido: true, hechas: hechos.length, total, plan: { id: plan.id, meta: plan.meta } }
+    }
     const texto = [
       `⚠️ Apliqué ${hechos.length} de ${total}. Me detuve en el paso ${fallo.paso} (${fallo.resumen}): ${fallo.error}`,
       ...lista,

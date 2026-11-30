@@ -25,13 +25,35 @@ function isEnabled() {
 }
 
 class DashboardApiError extends Error {
-  constructor(message, { status = null, cuerpo = null } = {}) {
+  constructor(message, { status = null, cuerpo = null, dormido = false } = {}) {
     super(message)
     this.name = 'DashboardApiError'
     this.status = status
     this.cuerpo = cuerpo
+    // El dashboard no contesto porque esta dormido (ver esDormido).
+    this.dormido = dormido
   }
 }
+
+// EL DASHBOARD DORMIDO CONTESTA 429 AL BOT (2026-11-30).
+//
+// El dashboard corre en el plan free de Render y se duerme a los 15 minutos
+// sin trafico. Cuando el bot lo llama dormido, el borde de Render contesta
+// 429 en menos de medio segundo y NO lo despierta (un navegador si). En los
+// logs de la semana del 23 al 30 de noviembre: mas de 30 `DASHBOARD_ENLACE ...
+// HTTP 429` y solo 4 `ok`, todos justo despues de un deploy del dashboard; y
+// ni un solo MILO_ACCION_EJECUTADA. El dia 30 Rene confirmo "Iniciar Q40" y
+// recibio "El dashboard rechazó el cambio: HTTP 429": la peticion nunca llego.
+//
+// Nuestra API nunca emite 429 (ni 502/503): si llega uno sin el JSON de error
+// de nuestras rutas, lo contesto Render, no el dashboard.
+const STATUS_DORMIDO = new Set([429, 502, 503])
+function esDormido(status, cuerpo) {
+  if (!STATUS_DORMIDO.has(status)) return false
+  return !(cuerpo && typeof cuerpo === 'object' && cuerpo.error)
+}
+
+const MENSAJE_DORMIDO = 'El dashboard está dormido y no recibió el cambio.'
 
 async function llamar(metodo, ruta, { body, actor, userId } = {}) {
   const token = process.env.MILO_SERVICE_TOKEN
@@ -71,6 +93,10 @@ async function llamar(metodo, ruta, { body, actor, userId } = {}) {
   try { cuerpo = texto ? JSON.parse(texto) : null } catch { cuerpo = texto }
 
   if (!res.ok) {
+    if (esDormido(res.status, cuerpo)) {
+      console.error(`MILO_DASHBOARD_DORMIDO: ${metodo} ${ruta} -> HTTP ${res.status}`)
+      throw new DashboardApiError(MENSAJE_DORMIDO, { status: res.status, dormido: true })
+    }
     const detalle = cuerpo && typeof cuerpo === 'object' && cuerpo.error ? cuerpo.error : `HTTP ${res.status}`
     throw new DashboardApiError(`El dashboard rechazó el cambio: ${detalle}`, { status: res.status, cuerpo })
   }
@@ -91,14 +117,56 @@ async function verificarEnlace() {
     return { ok: true, estado: 'ok', host }
   } catch (error) {
     if (error.status === 401) return { ok: false, estado: 'token-no-coincide', host }
+    // No es una falla de configuracion: se sabra si el enlace sirve cuando
+    // alguien lo abra. Las confirmaciones de Milo lo manejan (boton Despertar).
+    if (error.dormido) return { ok: false, estado: 'dormido', host, detalle: `HTTP ${error.status}: el bot no puede despertarlo; despierta al abrirlo en un navegador` }
     return { ok: false, estado: 'sin-respuesta', host, detalle: String(error.message).slice(0, 160) }
   }
+}
+
+// ¿Esta despierto? Una lectura corta y autenticada. Se usa ANTES de aplicar un
+// cambio (para no dejar a medias una accion de varios pasos) y para esperar a
+// que despierte despues de que el usuario lo abre.
+//   true  = contesto nuestra API (aunque sea con un error: 401, 500...); el
+//           error de verdad lo dara la llamada real.
+//   false = dormido, despertando (todavia no contesta) o inalcanzable.
+async function estaDespierto({ timeoutMs = 8000 } = {}) {
+  const token = process.env.MILO_SERVICE_TOKEN
+  const url = DASHBOARD_URL()
+  // Sin token o sin URL no hay como saber: que lo diga la llamada real.
+  if (!token || (!/^https:\/\//.test(url) && !/^http:\/\/localhost(:\d+)?$/.test(url))) return true
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${url}/api/categorias`, {
+      headers: { Authorization: `Bearer ${token}`, 'x-milo-actor': 'verificacion' },
+      signal: controller.signal,
+    })
+    if (res.ok) return true
+    let cuerpo = null
+    try { cuerpo = JSON.parse(await res.text()) } catch { cuerpo = null }
+    return !esDormido(res.status, cuerpo)
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// La pagina que el USUARIO abre para despertarlo. Publica y sin token: la
+// carga su navegador, no el bot. null si no hay una URL https configurada.
+function urlParaDespertar() {
+  const url = DASHBOARD_URL()
+  return /^https:\/\//.test(url) ? `${url}/login` : null
 }
 
 module.exports = {
   isEnabled,
   llamar,
   verificarEnlace,
+  estaDespierto,
+  urlParaDespertar,
   DashboardApiError,
-  _interno: { DASHBOARD_URL, TIMEOUT_MS },
+  MENSAJE_DORMIDO,
+  _interno: { DASHBOARD_URL, TIMEOUT_MS, esDormido },
 }

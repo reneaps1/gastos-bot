@@ -113,6 +113,7 @@ function cumpleAccion(a, where = {}) {
 // simula el dashboard dormido o un rechazo.
 const llamadasDashboard = []
 let dashboardFalla = null
+let dashboardDormido = false
 
 // Palabras sueltas del modo "Yo te escribo palabras" (clasificador_ejemplos).
 const ejemplos = []
@@ -344,6 +345,10 @@ const fakeDashboardApi = {
     if (dashboardFalla) throw new Error(dashboardFalla)
     return { id: 999 }
   },
+  // El dashboard del plan free dormido: Render le contesta 429 al bot sin
+  // despertarlo (casos DD).
+  estaDespierto: async () => !dashboardDormido,
+  urlParaDespertar: () => 'https://dashboard.test/login',
 }
 
 for (const [rel, exports] of [
@@ -1303,6 +1308,68 @@ async function main() {
   await post(callbackUpdate(`px:${planAjeno.id}`))
   check('no llamo al dashboard y sigue pendiente en su chat', llamadasDashboard.length === llamadasPL3 && miloPlanesTabla.find(p => p.id === planAjeno.id).estado === 'pendiente')
   check('dice que no existe, sin mostrar el plan ajeno', /no existe/.test(editados.at(-1)?.message || '') && !/Ajeno/.test(editados.at(-1)?.message || ''), editados.at(-1)?.message)
+
+  // --- El dashboard dormido (2026-11-30: "El dashboard rechazó el cambio: HTTP 429") ---
+  const espera = ms => new Promise(r => setTimeout(r, ms))
+  const urlDe = m => m?.buttons?.[0]?.[0]?.url || null
+  process.env.MILO_DESPERTAR_CADA_MS = '20'
+
+  console.log('\n=== DD1: dashboard dormido: lo dice, ofrece despertarlo y aplica solo al despertar ===')
+  process.env.MILO_DESPERTAR_MS = '3000'
+  const txDD1 = await txPL('Dormido uno', 15)
+  const propDD1 = await miloAcciones.proponer('transaccion.borrar', { id: txDD1.id }, CTX_PLAN)
+  const llamadasDD1 = llamadasDashboard.length
+  dashboardDormido = true
+  await post(callbackUpdate(`ax:${propDD1.accionId}`))
+  const msgDD1 = editados.at(-1)
+  check('no intenta nada contra un dashboard dormido', llamadasDashboard.length === llamadasDD1)
+  check('la propuesta sigue pendiente (no queda como fallida)', miloAccionesTabla.find(a => a.id === propDD1.accionId).estado === 'pendiente')
+  check('lo dice claro, sin "HTTP 429"', /dashboard está dormido/.test(msgDD1?.message || '') && !/429|rechazó/.test(msgDD1?.message || ''), msgDD1?.message)
+  check('trae un boton que lo abre en el navegador', urlDe(msgDD1) === 'https://dashboard.test/login', JSON.stringify(msgDD1?.buttons))
+  check('y conserva Confirmar/Cancelar', msgDD1?.buttons?.[1]?.[0]?.callback_data === `ax:${propDD1.accionId}`, JSON.stringify(msgDD1?.buttons))
+  // Un segundo toque mientras se espera: sigue dormido, no lanza otra espera.
+  await post(callbackUpdate(`ax:${propDD1.accionId}`))
+  dashboardDormido = false // el usuario lo abrio en su navegador
+  await espera(250)
+  check('al despertar lo aplica solo, UNA vez', llamadasDashboard.length === llamadasDD1 + 1 && llamadasDashboard.at(-1).metodo === 'DELETE' && llamadasDashboard.at(-1).ruta === `/api/transacciones/${txDD1.id}`, JSON.stringify(llamadasDashboard.slice(llamadasDD1)))
+  check('el mensaje dice que se hizo y quita los botones', /Listo: borré Dormido uno/.test(editados.at(-1)?.message || '') && !editados.at(-1)?.buttons, JSON.stringify(editados.at(-1)))
+  check('queda rastro en el log', logsIncluyen('MILO_DASHBOARD_DESPERTO'))
+  await post(callbackUpdate(`ax:${propDD1.accionId}`))
+  check('un toque posterior no lo repite', llamadasDashboard.length === llamadasDD1 + 1)
+
+  console.log('\n=== DD2: si no despierta, deja de esperar y no aplica nada ===')
+  process.env.MILO_DESPERTAR_MS = '80'
+  const txDD2 = await txPL('Dormido dos', 16)
+  const propDD2 = await miloAcciones.proponer('transaccion.borrar', { id: txDD2.id }, CTX_PLAN)
+  const llamadasDD2 = llamadasDashboard.length
+  dashboardDormido = true
+  await post(callbackUpdate(`ax:${propDD2.accionId}`))
+  await espera(250)
+  check('deja de esperar y lo dice, con el boton de despertar', /dejé de esperar/.test(editados.at(-1)?.message || '') && urlDe(editados.at(-1)) === 'https://dashboard.test/login', editados.at(-1)?.message)
+  check('no aplico nada y la propuesta sigue viva', llamadasDashboard.length === llamadasDD2 && miloAccionesTabla.find(a => a.id === propDD2.accionId).estado === 'pendiente')
+  dashboardDormido = false
+  await espera(100)
+  check('despertar DESPUES de rendirse no aplica solo: hace falta el toque', llamadasDashboard.length === llamadasDD2)
+  await post(callbackUpdate(`ax:${propDD2.accionId}`))
+  check('con el toque, ya despierto, se aplica', llamadasDashboard.length === llamadasDD2 + 1 && miloAccionesTabla.find(a => a.id === propDD2.accionId).estado === 'ejecutada')
+
+  console.log('\n=== DD3: un plan con el dashboard dormido ===')
+  process.env.MILO_DESPERTAR_MS = '3000'
+  const plDD = [await txPL('Plan dormido uno', 17), await txPL('Plan dormido dos', 18)]
+  const planDD = await planDe('Borrar dormidos', plDD)
+  const llamadasDD3 = llamadasDashboard.length
+  dashboardDormido = true
+  await post(callbackUpdate(`px:${planDD.id}`))
+  const msgDD3 = editados.at(-1)
+  check('el plan no se reclama ni aplica nada', miloPlanesTabla.find(p => p.id === planDD.id).estado === 'pendiente' && llamadasDashboard.length === llamadasDD3)
+  check('el plan sigue a la vista, dice dormido y trae el boton', /Plan: Borrar dormidos/.test(msgDD3?.message || '') && /dashboard está dormido/.test(msgDD3?.message || '') && urlDe(msgDD3) === 'https://dashboard.test/login' && msgDD3?.buttons?.[1]?.[0]?.callback_data === `px:${planDD.id}`, JSON.stringify(msgDD3))
+  check('no dice "Apliqué 0 de 2"', !/Apliqué 0/.test(msgDD3?.message || ''))
+  dashboardDormido = false
+  await espera(300)
+  check('al despertar aplica el plan completo, una vez', miloPlanesTabla.find(p => p.id === planDD.id).estado === 'ejecutado' && llamadasDashboard.length === llamadasDD3 + 2, llamadasDashboard.length - llamadasDD3)
+  check('y lo reporta', /Plan aplicado: Borrar dormidos \(2 de 2\)/.test(editados.map(e => e.message).slice(-3).join('\n')), editados.at(-1)?.message)
+  delete process.env.MILO_DESPERTAR_MS
+  delete process.env.MILO_DESPERTAR_CADA_MS
 
   // --- Resumen diario (src/resumenDiario.js) ---
   console.log('\n=== RD1: POST /cron/resumen-diario exige el token del cron ===')

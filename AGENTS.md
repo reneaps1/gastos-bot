@@ -444,7 +444,7 @@ Reglas que no se pueden relajar:
 - **Un toque, una ejecucion.** El segundo toque responde "ya se habia aplicado". Si el cambio se aplico pero no se pudo marcar la fila, se queda en `ejecutando` (no reclamable) en vez de `fallida`, para que un reintento no duplique un registro.
 - **Si el registro cambio desde la propuesta, no se ejecuta** (huella: monto, descripcion, fecha, categoria, linea, estatus).
 - **Propuestas de otro chat, vencidas (30 min) o canceladas no se ejecutan.** `callback_data` es entrada no confiable, igual que en los botones de linea.
-- **Si el dashboard falla** (dormido, rechazo), la fila queda `fallida` con el error y el mismo boton sirve para reintentar.
+- **Si el dashboard rechaza el cambio**, la fila queda `fallida` con el error y el mismo boton sirve para reintentar. Si esta DORMIDO no se intenta nada y la fila sigue `pendiente` (ver "El dashboard dormido le contesta 429 al bot").
 - Las pruebas: casos MA1-MA7 de `scripts/test-telegram-flow.js`, "Acciones" de `scripts/test-agente.js`, ordenes de cambio de `scripts/test-milo-preguntas.js` y `scripts/test-service-auth.mjs`.
 
 #### MILO_SERVICE_TOKEN
@@ -569,6 +569,45 @@ Pruebas: `scripts/test-milo-planes.js` (planes, el bucle, continuacion, alta de 
 | `MILO_INICIATIVA` | bot | activa; `false` la apaga |
 
 Pendiente conocido: el boton "Copiar anterior" de la pantalla de Presupuesto copia de la quincena SIGUIENTE, no de la anterior (`PresupuestoAhoraLegacy.tsx` toma `quincenas[idx + 1]` de una lista ordenada de la mas vieja a la mas nueva), solo aparece con la quincena vacia y copia tambien las canceladas. Milo no lo usa.
+
+#### El dashboard dormido le contesta 429 al bot (2026-11-30)
+
+El 2026-11-30 Rene confirmo "Iniciar Q40 hoy" y Milo contesto `No se aplicó: El dashboard rechazó el cambio: HTTP 429`. Nadie rechazo nada: la peticion nunca llego al dashboard.
+
+`gastos-dashboard` corre en el plan free de Render y se duerme a los 15 minutos sin trafico. Cuando el bot lo llama dormido, el borde de Render contesta **429 en menos de medio segundo y NO lo despierta**; un navegador si lo despierta. Lo que mostraron los logs de esa semana (23 al 30 de noviembre):
+
+| Evidencia | Valor |
+|---|---|
+| `DASHBOARD_ENLACE ... HTTP 429` al arrancar el bot | mas de 30 veces |
+| `DASHBOARD_ENLACE: ok` | 4 veces, todas justo despues de un deploy del dashboard |
+| `MILO_ACCION_EJECUTADA` | ninguna |
+| Logs del dashboard a la hora del 429 | nada: ni la peticion ni un arranque |
+
+Es decir: cualquier Confirmar de Milo en Telegram fallaba salvo que el dashboard estuviera despierto por casualidad, y el mensaje ("rechazó el cambio") mandaba a buscar en el lugar equivocado. Ningun archivo del repo emite 429; lo contesta Render. No hay una explicacion oficial de Render (otros proyectos reportan lo mismo), asi que el arreglo no depende del motivo.
+
+Lo que hace el bot ahora:
+
+- `src/dashboardApi.js`: un 429/502/503 que NO trae el JSON de error de nuestra API es `dormido`, no un rechazo (`esDormido`). `estaDespierto()` es una lectura corta autenticada: `true` si contesto nuestra API (aunque sea con 401 o 500), `false` si esta dormido o todavia despertando.
+- `miloAcciones.confirmar` y `miloPlanes.confirmar` preguntan `estaDespierto()` ANTES de reclamar. Si esta dormido no se intenta nada: la propuesta sigue pendiente y vigente, y una accion de varios pasos (iniciar una quincena, una compra a meses) nunca queda a medias por esto.
+- En Telegram (`avisarDashboardDormido` en `src/index.js`) el mensaje dice que esta dormido y trae un boton `url` "Despertar el dashboard" (la pagina publica `/login`, sin token: la abre el navegador del usuario) arriba del Confirmar/Cancelar de siempre. El bot sondea cada 5 s hasta 3 minutos y, en cuanto despierta, aplica solo lo que el usuario YA confirmo. Si no despierta, deja de esperar y lo dice; despues de rendirse hace falta el toque.
+- La autoverificacion del arranque reporta `DASHBOARD_ENLACE: dormido`, no `sin-respuesta`: no es una falla de configuracion.
+
+Reglas que no se pueden relajar:
+
+- **La espera solo reintenta lo que ya se confirmo.** No aplica nada que el usuario no haya tocado, y solo dentro de la vigencia de la propuesta.
+- **Un toque, una ejecucion**: aunque ademas toquen Confirmar mientras se espera, el UPDATE condicional de la accion o del plan deja pasar a uno solo.
+- **El token de servicio solo viaja a `DASHBOARD_URL`.** El boton de despertar es una URL publica.
+
+Logs: `MILO_DASHBOARD_DORMIDO` (no se intento), `MILO_DASHBOARD_DESPERTO` (se aplico al despertar), `MILO_DASHBOARD_SIGUE_DORMIDO` (se dejo de esperar). Pruebas: `scripts/test-dashboard-dormido.js` y los casos DD1-DD3 de `scripts/test-telegram-flow.js`.
+
+| Variable | Donde | Default |
+|---|---|---|
+| `MILO_DESPERTAR_MS` | bot | `180000` (cuanto espera a que despierte) |
+| `MILO_DESPERTAR_CADA_MS` | bot | `5000` |
+
+La salida definitiva es un plan de pago para `gastos-dashboard` (no se duerme): con el, el boton de despertar simplemente nunca aparece.
+
+Pendiente conocido, la misma falla en el otro sentido: el chat de Milo en el dashboard llama al bot (`MILO_BOT_URL`), que tambien es free y tambien se duerme. El 2026-11-15 ese chat fallo con `MILO_BOT_ERROR 429` "y el bot no registraba nada", y se atribuyo a una URL mal puesta (`dashboard/src/instrumentation.ts`, `dashboard/src/lib/milo-bot.ts`); con lo que se sabe ahora, lo mas probable es que el bot estuviera dormido. No se ha tocado.
 
 #### audit_log ya se escribe
 
