@@ -8,6 +8,7 @@
 //
 //   POST /agente/web                 { pregunta, chatId, usuario }
 //   POST /agente/web/acciones/:id    { accion: 'confirmar'|'cancelar', chatId, usuario }
+//   POST /agente/web/planes/:id      { accion: 'confirmar'|'cancelar'|'revisar'|'continuar', chatId, usuario }
 //
 // Reglas:
 //   - Sin MILO_SERVICE_TOKEN en el bot: 503. Token incorrecto: 401.
@@ -21,6 +22,11 @@ const crypto = require('crypto')
 
 const MAX_PREGUNTA = 1000
 const CHAT_ID_WEB = /^web:[A-Za-z0-9_-]{6,36}$/
+// El dashboard espera al bot 90 s (dashboard/src/lib/milo-bot.ts): el agente
+// tiene que terminar antes. En Telegram no hay ese limite (150 s) porque el
+// webhook contesta 200 de inmediato; por eso en la web un plan muy largo sale
+// en etapas.
+const TOPE_WEB_MS = Number(process.env.MILO_WEB_DEADLINE_MS) || 75000
 
 function digest(valor) {
   return crypto.createHash('sha256').update(String(valor)).digest()
@@ -34,7 +40,7 @@ function tokenValido(header, esperado = process.env.MILO_SERVICE_TOKEN) {
   return crypto.timingSafeEqual(digest(m[1].trim()), digest(esperado))
 }
 
-function montar(app, { financeAgent, miloAcciones, findUserByName, logQA = () => {}, memoriaMilo = null }) {
+function montar(app, { financeAgent, miloAcciones, miloPlanes = null, findUserByName, logQA = () => {}, memoriaMilo = null }) {
   function autorizar(req, res) {
     if (!process.env.MILO_SERVICE_TOKEN) {
       res.status(503).json({ error: 'El bot no tiene MILO_SERVICE_TOKEN configurado.' })
@@ -89,6 +95,7 @@ function montar(app, { financeAgent, miloAcciones, findUserByName, logQA = () =>
         senderName,
         chatId,
         canal: 'web',
+        deadlineMs: TOPE_WEB_MS,
         acciones: { chatId, userId: user?.id ?? null, solicitante: senderName },
       })
     } catch (error) {
@@ -100,16 +107,78 @@ function montar(app, { financeAgent, miloAcciones, findUserByName, logQA = () =>
       return res.json({ reply: null, acciones: [], error: 'No pude contestar eso ahora. Intenta de nuevo en un momento.' })
     }
 
+    logQA({
+      chatId, ruta: 'web', inicio, pregunta: texto, respuesta: resultado.reply,
+      herramientas: (resultado.trace || []).map(t => t.tool), proveedor: resultado.provider,
+    })
+    return res.json(await paraElChat(resultado, chatId))
+  })
+
+  // Lo que el chat necesita para pintar la respuesta: el texto, las propuestas
+  // sueltas (cada una con sus botones) y, si las hay, el plan (un boton para
+  // todo). Los resumenes salen de lo guardado, no de lo que la IA redacto.
+  async function paraElChat(resultado, chatId) {
     const acciones = []
     for (const id of resultado.acciones || []) {
       const resumen = await miloAcciones.resumenDe(id)
       if (resumen) acciones.push({ id, resumen })
     }
+    let plan = null
+    if (resultado.plan?.id && miloPlanes) {
+      const d = await miloPlanes.detalle(resultado.plan.id, chatId)
+      if (d) plan = { id: d.id, meta: d.meta, acciones: d.acciones.map(a => ({ id: a.id, resumen: a.resumen })) }
+    }
+    return { reply: resultado.reply, provider: resultado.provider, acciones, plan }
+  }
+
+  // Un plan: confirmar todo, cancelar, revisar uno por uno, o continuar (que el
+  // agente verifique un plan ya aplicado y proponga la etapa siguiente). La
+  // continuacion va en su propia peticion porque la del navegador tiene tope.
+  app.post('/agente/web/planes/:id', async (req, res) => {
+    if (!autorizar(req, res)) return
+    if (!miloPlanes) return res.status(503).json({ error: 'Los planes no están disponibles.' })
+    const { accion, chatId, usuario } = req.body || {}
+    if (!chatIdValido(chatId)) return res.status(400).json({ error: 'chatId invalido: debe empezar con "web:".' })
+    if (!['confirmar', 'cancelar', 'revisar', 'continuar'].includes(accion)) {
+      return res.status(400).json({ error: 'accion debe ser confirmar, cancelar, revisar o continuar.' })
+    }
+    const planId = req.params.id
+
+    if (accion === 'cancelar') return res.json(await miloPlanes.cancelar({ planId, chatId }))
+    if (accion === 'revisar') return res.json(await miloPlanes.desglosar({ planId, chatId }))
+
+    const user = await resolverUsuario(usuario)
+    const senderName = user?.nombre || 'usuario'
+
+    if (accion === 'confirmar') {
+      const r = await miloPlanes.confirmar({ planId, chatId, userId: user?.id ?? null, actor: user?.nombre || 'web', canal: 'web' })
+      if (memoriaMilo) memoriaMilo.guardarTurno(chatId, `(tocó Confirmar todo en el plan #${planId})`, r.texto, Date.now())
+      return res.json({ ok: r.ok, texto: r.texto, reintentable: Boolean(r.reintentable), parcial: Boolean(r.parcial), continuar: miloPlanes.puedeContinuar(r) })
+    }
+
+    // continuar
+    const inicio = Date.now()
+    const r = await miloPlanes.reclamarContinuacion({ planId, chatId })
+    if (!miloPlanes.puedeContinuar(r)) return res.json({ reply: null, acciones: [], plan: null })
+    let resultado = null
+    try {
+      resultado = await financeAgent.answer(miloPlanes.eventoDeContinuacion(r), {
+        senderName,
+        chatId,
+        canal: 'web',
+        deadlineMs: TOPE_WEB_MS,
+        acciones: { chatId, userId: user?.id ?? null, solicitante: senderName },
+        continuacionDe: r.plan,
+      })
+    } catch (error) {
+      console.error('AGENTE_WEB_CONTINUACION_ERROR:', error.message)
+    }
     logQA({
-      chatId, ruta: 'web', inicio, pregunta: texto, respuesta: resultado.reply,
-      herramientas: (resultado.trace || []).map(t => t.tool), proveedor: resultado.provider,
+      chatId, ruta: resultado?.reply ? 'web-continuacion' : 'web-continuacion-fallo', inicio, pregunta: `(plan #${planId} aplicado)`, respuesta: resultado?.reply,
+      herramientas: (resultado?.trace || []).map(t => t.tool), proveedor: resultado?.provider,
     })
-    return res.json({ reply: resultado.reply, provider: resultado.provider, acciones })
+    if (!resultado?.reply) return res.json({ reply: null, acciones: [], plan: null })
+    return res.json(await paraElChat(resultado, chatId))
   })
 
   app.post('/agente/web/acciones/:id', async (req, res) => {
@@ -137,4 +206,4 @@ function montar(app, { financeAgent, miloAcciones, findUserByName, logQA = () =>
   })
 }
 
-module.exports = { montar, _interno: { tokenValido, CHAT_ID_WEB, MAX_PREGUNTA } }
+module.exports = { montar, _interno: { tokenValido, CHAT_ID_WEB, MAX_PREGUNTA, TOPE_WEB_MS } }

@@ -145,6 +145,7 @@ function huella(tx) {
     presupuestoId: tx.presupuestoId ?? null,
     metodoPagoId: tx.metodoPagoId ?? null,
     estatus: tx.estatus,
+    quincenaId: tx.quincenaId ?? null,
   }
 }
 
@@ -416,6 +417,21 @@ const TIPOS = {
             quincenaFinal = q
           }
           renglones.push(`• Fecha: ${fechaCorta(dateOnly(tx.fecha))} → ${fechaCorta(fecha)}${q.id !== tx.quincenaId ? ` (pasa a ${q.codigo})` : ''}`)
+        }
+      }
+
+      // Pasar el movimiento a otra quincena sin cambiarle la fecha (un
+      // pendiente de la Q39 que se paga en la Q40). La ruta del dashboard
+      // suelta la línea si era de la quincena anterior.
+      if (args.period != null && args.period !== '') {
+        if (cambios.quincenaId) return { ok: false, error: 'Manda date o period, no los dos: la fecha ya cambia la quincena.' }
+        const q = await require('./miloTools').resolvePeriod(args.period)
+        if (!q) return { ok: false, error: `No encontré la quincena ${args.period}.` }
+        if (q.id !== tx.quincenaId) {
+          cambios.quincenaId = q.id
+          quincenaFinal = q
+          const pierdeLinea = tx.presupuestoId != null && !args.budgetLine
+          renglones.push(`• Quincena: ${tx.quincena?.codigo || '—'} → ${q.codigo}${pierdeLinea ? ` (queda sin línea: ${tx.presupuesto?.descripcion || 'la suya'} es de ${tx.quincena?.codigo || 'la otra quincena'})` : ''}`)
         }
       }
 
@@ -777,7 +793,9 @@ async function proponer(tipo, args, ctx = {}) {
     ok: true,
     accionId: fila.id,
     resumen: preparado.resumen,
-    nota: 'Propuesta lista. El cambio NO se ha hecho: el usuario tiene que tocar Confirmar. Termina con action=answer diciendo en una línea qué propusiste.',
+    // Antes decia "Termina con action=answer": cortaba el turno en la primera
+    // propuesta y un plan de varios cambios nunca se armaba.
+    nota: 'Propuesta lista. El cambio NO se ha hecho: el usuario tiene que tocar Confirmar. Si la meta necesita más cambios, propón los que falten en este mismo turno; cuando ya estén todos, termina con action=answer.',
   }
 }
 

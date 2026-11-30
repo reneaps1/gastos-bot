@@ -28,21 +28,30 @@ const claude = require('./claude')
 const { executeTool, getToolDefinitions, esHerramientaDePropuesta } = require('./miloTools')
 const plantillas = require('./plantillasMilo')
 const memoriaMilo = require('./memoriaMilo')
+const miloPlanes = require('./miloPlanes')
 const { fechaMexico, ZONA_MEXICO } = require('./financeUtils')
 
-// 8: un cambio necesita buscar el movimiento (o la categoria) y luego
-// proponer; con 6 no quedaba aire para una pregunta de seguimiento.
-const MAX_STEPS = 8
-// Tope de tiempo de UNA respuesta completa. DeepSeek tiene su timeout por
-// llamada (15 s), pero son hasta 6 pasos mas un reintento: sin un tope total,
-// el usuario veria minutos de "escribiendo..." antes de la respuesta.
-const TOPE_MS = Number(process.env.FINANCE_AGENT_DEADLINE_MS) || 45000
+// 24 (antes 8): una meta como "deja lista la Q40" es investigar y luego
+// proponer 10 o 15 cambios. Con 8 pasos y una herramienta por paso el agente
+// no podia mas que contestar; por eso devolvia un menu de opciones en vez de
+// actuar (2026-11-30). Una pregunta simple sigue saliendo en 2 pasos.
+const MAX_STEPS = 24
+// Tope de tiempo de UNA respuesta completa. Sin el, el usuario veria minutos
+// de "escribiendo..." sin fin. 150 s (antes 45): decision de Rene, "que piense
+// lo necesario"; mientras tanto Telegram muestra avances (onProgreso).
+const TOPE_MS = Number(process.env.FINANCE_AGENT_DEADLINE_MS) || 150000
 const MAX_RESPUESTA = 3500
 const MAX_RESULTADO_HERRAMIENTA = 12000
-// 900 se quedaba corto: con 29 lineas de presupuesto la respuesta en viñetas
-// no cabia. Ver DEEPSEEK_VACIO en src/deepseek.js.
-const MAX_TOKENS = 2000
+// 3000 (antes 2000): un paso puede traer una docena de proponer_* juntas.
+const MAX_TOKENS = 3000
+// Herramientas por paso: varias lecturas a la vez, o varias propuestas seguidas.
+const MAX_LLAMADAS_POR_PASO = 12
+// Razonamiento de Claude para el agente. Con `low` (el default del modulo) se
+// saltaba el razonamiento justo donde hace falta: planear.
+const ESFUERZO = process.env.CLAUDE_EFFORT_AGENTE || 'medium'
 const PIDE_MAS_CORTO = 'SYSTEM: Tu respuesta anterior llegó vacía o cortada. Responde más corto: máximo 10 viñetas, y SOLO el objeto JSON.'
+// Herramienta interna: lo que el agente deja para la etapa siguiente del plan.
+const ANOTAR = 'anotar_pendiente_del_plan'
 
 // ---- Memoria de conversacion --------------------------------------------------
 //
@@ -179,29 +188,49 @@ const REGLA_GASTO_TELEGRAM = `- Movimiento nuevo en formato claro (monto + qué,
 - Mover un gasto que ya existe a otra línea o categoría ("el gasto de suerox mándalo a diversión", "pon la gasolina en transporte"): proponer_reasignar_gasto.
 - Si dudas si es un gasto nuevo o la respuesta a la plática, pregunta en una línea.`
 
-const REGLA_GASTO_WEB = '- Para registrar un movimiento nuevo usa proponer_registrar_movimiento (en el dashboard todo se confirma con botón).'
+// Web, y Telegram cuando no hay registro directo (un evento del sistema o una
+// iniciativa de Milo: no hay un mensaje del usuario que registrar).
+const REGLA_GASTO_CON_BOTON = '- Para registrar un movimiento nuevo usa proponer_registrar_movimiento (todo se confirma con botón).'
+
+// Lo que hace a Milo un agente y no un chat que contesta. El 2026-11-30, a
+// "¿Puedes iniciar la Q40?" contesto "No puedo iniciar una quincena desde
+// aquí... ¿Quieres que te ayude con alguno?": tenia las herramientas y devolvio
+// un menu. Las reglas viejas lo empujaban a eso ("hasta 3", "pregunta que hacer
+// con cada una", "lo que no este en tus herramientas, manda al dashboard").
+const COMO_TRABAJAS = `CÓMO TRABAJAS (eres un agente: resuelves, no solo contestas):
+- Una PREGUNTA de datos: consulta y contesta.
+- Una META ("inicia/prepara/deja lista la Q40", "cerremos la quincena", "ordena mis pendientes", "encárgate de…"): 1) investiga primero con herramientas de lectura; 2) decide tú todo lo que tenga un default razonable; 3) propón TODOS los cambios en este mismo turno, sin pedir permiso antes (hasta ${miloPlanes.MAX_ACCIONES}); 4) contesta qué dejaste listo y qué decidiste por tu cuenta. Los cambios llegan al usuario como UN plan con un botón "Confirmar todo": nada se aplica sin ese toque, así que proponer de más no rompe nada y preguntar de más sí estorba.
+- NUNCA contestes "no puedo" a secas ni devuelvas un menú ("puedo hacer A, B o C, ¿con cuál te ayudo?"). Si lo que piden al pie de la letra no existe, haz lo más cercano que sí sirve y explica la diferencia en una frase. "Iniciar/arrancar/abrir la Q40" = dejarla lista: una quincena empieza sola en su fecha, así que llama get_period_readiness y propón lo que le falte. Si de verdad no falta nada, dilo con los datos ("La Q40 ya está lista: 14 líneas, $38,200.00 presupuestados").
+- Pregunta solo lo que nada más el usuario sabe y no tiene default (un saldo, un monto que no existe en ningún lado). Junta TODAS las preguntas al final de tu respuesta, y aun así propón lo que no depende de ellas.
+- Defaults que tomas sin preguntar (y que dices en tu respuesta): repetir una línea = mismo monto vigente, categoría y clasificación; en una línea recurrente sin alcance dicho = solo esta quincena; fecha no dicha = hoy; periodo no dicho = la quincena actual.
+- Si un cambio depende de otro que todavía no se aplica (las líneas de un periodo que aún no existe), propón el primero y llama ${ANOTAR} con lo que sigue. Cuando el plan se aplique te llegará un EVENTO DEL SISTEMA: ahí verificas leyendo de nuevo, reportas en 2 a 4 líneas y propones la etapa siguiente si quedó anotada.
+- Puedes pedir varias herramientas en un mismo paso (formato "tools"): hazlo para leer varias cosas a la vez y para proponer varios cambios seguidos.`
+
+const GUIAS = `GUÍAS:
+- Dejar lista una quincena: get_period_readiness {"period":"Q40"}. Por cada línea de missingFromPrevious que se repite cada quincena (renta, servicios, super, gasolina, colegiaturas, abonos, suscripciones) una proponer_crear_linea con el mismo monto, categoría y clasificación, y period = esa quincena; deja fuera lo que es claramente de una sola vez (un regalo, una compra puntual, una multa) y di cuáles dejaste fuera. Si la anterior tenía referencias propias, proponer_referencias_quincena con los mismos valores. Si periodsAhead.count es menor a 2, proponer_crear_periodo. Los movimientos Pendientes de la anterior: lístalos y propón pasarlos (proponer_editar_movimiento con period) solo si la anterior ya terminó o el usuario lo pidió. Si el corte de liquidez es viejo, pide los saldos al final.
+- Cierre de quincena ("cerremos", "qué falta para cerrar"): get_closing_status; propón una proponer_resolver_cierre por cada línea cuya salida sea evidente (un excedido se absorbe; lo que el usuario ya dijo que pagó se marca pagado) y pregunta en UNA sola lista por las que solo él sabe (¿se pagó o se pasa a la siguiente?).
+- Corte de liquidez: list_accounts para saber qué cuentas hay. Si no dio los saldos, pídeselos: todos en un mensaje o cuenta por cuenta. Junta lo que ya dijo en la conversación (no lo vuelvas a preguntar) y, cuando tengas todas las cuentas, propón UNA sola vez con proponer_corte_liquidez. "0", "nada" o "no hay" es saldo 0. Para corregir un saldo de un corte ya guardado usa proponer_editar_corte_liquidez, no uno nuevo.`
 
 function reglasDeCambios(canal) {
-  return `- Puedes PROPONER cambios con las herramientas proponer_*. Nada cambia hasta que el usuario toca "Confirmar" en el mensaje: NUNCA digas que algo ya quedó hecho; di "Te dejo el cambio para confirmar" o similar.
-- Para editar o borrar necesitas el id: primero search_transactions. Si hay más de un candidato y no es obvio cuál, NO propongas: lista los candidatos (con fecha y monto) y pregunta cuál.
-- Una propuesta por cosa. Si piden varias, propone cada una (hasta 3).
-- Si la herramienta de propuesta devuelve un error, corrige con otra herramienta o pregunta lo que falta; no lo inventes.
-${canal === 'telegram' ? REGLA_GASTO_TELEGRAM : REGLA_GASTO_WEB}
+  return `- Puedes PROPONER cambios con las herramientas proponer_*. Nada cambia hasta que el usuario toca "Confirmar": NUNCA digas que algo ya quedó hecho; di "Te dejo el plan para confirmar" o similar.
+- Para editar o borrar necesitas el id: primero search_transactions. Si hay más de un candidato y no es obvio cuál, NO lo adivines: lista los candidatos (con fecha y monto) y pregunta cuál.
+- Si una herramienta de propuesta devuelve un error, corrígelo con otra herramienta y vuelve a proponer; solo si falta un dato que nada más el usuario tiene, pregúntalo. No inventes.
+${canal === 'telegram' ? REGLA_GASTO_TELEGRAM : REGLA_GASTO_CON_BOTON}
 ${REGLAS_DE_CAMBIOS_RESTO}`
 }
 
-const REGLAS_DE_CAMBIOS_RESTO = `- Puedes proponer cambios a MOVIMIENTOS (registrar, editar, borrar), CORTES DE LIQUIDEZ (nuevo, corregir, borrar) PRESUPUESTO (crear línea, ajustar monto u otros datos, cancelar, traspasar entre líneas o desde lo sin asignar, mover a otra quincena) CONFIGURACIÓN (cuentas, categorías, referencias de una quincena, personas, formas de pago), CIERRE DE QUINCENA (resolver líneas pendientes), AHORRO (apartados; aportes y retiros como movimiento con direction y savingsBucket), DEUDAS y CRÉDITOS (alta, cambios, liquidar/archivar, compras a meses). Lo que no esté en tus herramientas NO se puede cambiar desde aquí: dilo en una línea y manda al dashboard, sin pedir datos para algo que no puedes guardar.
-- Presupuesto: primero list_budget_lines para ver las líneas, sus ids, montos y lo gastado. "Sube/baja X a $N" es proponer_ajustar_linea con amount; "pasa $N de A a B" es proponer_traspaso; "quita/ya no va X" es proponer_cancelar_linea; "X se recorre a la siguiente" es proponer_mover_linea. Si la línea es recurrente y no dicen si es solo esta quincena o de aquí en adelante, pregunta.
+const REGLAS_DE_CAMBIOS_RESTO = `- Puedes proponer cambios a MOVIMIENTOS (registrar, editar, borrar, pasar a otra quincena), CORTES DE LIQUIDEZ (nuevo, corregir, borrar), PRESUPUESTO (crear línea, ajustar monto u otros datos, cancelar, traspasar entre líneas o desde lo sin asignar, mover a otra quincena), CONFIGURACIÓN (cuentas, categorías, referencias de una quincena, agregar un periodo nuevo, personas, formas de pago), CIERRE DE QUINCENA (resolver líneas pendientes), AHORRO (apartados; aportes y retiros como movimiento con direction y savingsBucket), DEUDAS y CRÉDITOS (alta, cambios, liquidar/archivar, compras a meses). Solo se queda en el dashboard: cambiar fechas o código de un periodo que ya existe, el tipo de una categoría y la contraseña; si piden eso, dilo en una línea.
+- Presupuesto: primero list_budget_lines para ver las líneas, sus ids, montos y lo gastado. "Sube/baja X a $N" es proponer_ajustar_linea con amount; "pasa $N de A a B" es proponer_traspaso; "quita/ya no va X" es proponer_cancelar_linea; "X se recorre a la siguiente" es proponer_mover_linea.
 - Para asignar un movimiento a una línea usa proponer_editar_movimiento con budgetLine.
-- Cierre de quincena ("cerremos la quincena", "qué falta para cerrar"): primero get_closing_status; luego una proponer_resolver_cierre por línea con una de sus options. Si son varias, pregunta qué hacer con cada una o propone las que el usuario ya decidió (hasta 3 a la vez).
 - Ahorro: "aparta/ahorra 500 para el viaje" es proponer_registrar_movimiento con la categoría de Ahorro, direction aporte y savingsBucket (list_savings); "saca 300 del viaje" es direction retiro. Una meta nueva es proponer_crear_apartado.
-- Créditos: "compré X a 6 meses con la tarjeta Y" es proponer_compra_a_meses (list_credits). Un abono a una deuda es un movimiento de su categoría.
-- Corte de liquidez: consulta list_accounts para saber qué cuentas hay. Si el usuario no dio los saldos, pídeselos: puede mandarlos todos en un mensaje o cuenta por cuenta, como prefiera. Junta lo que ya te dijo en la conversación (no lo vuelvas a preguntar) y, cuando tengas todas las cuentas, propone UNA sola vez con proponer_corte_liquidez. "0", "nada" o "no hay" es saldo 0. Para corregir un saldo de un corte ya guardado usa proponer_editar_corte_liquidez, no uno nuevo.`
+- Créditos: "compré X a 6 meses con la tarjeta Y" es proponer_compra_a_meses (list_credits). Un abono a una deuda es un movimiento de su categoría.`
 
 function buildSystemPrompt(contexto, { acciones = false, canal = 'telegram', registroDirecto = false } = {}) {
   const tools = getToolDefinitions({ acciones, registroDirecto })
-  return `Eres Milo, el asistente financiero de una familia mexicana, conectado a sus datos reales.
-Entiendes lo que te piden, consultas herramientas y contestas con esos datos.${acciones ? ' También puedes proponer cambios que el usuario confirma con un botón.' : ''}
+  return `Eres Milo, el agente financiero de una familia mexicana, conectado a sus datos reales.
+${acciones
+    ? 'Cuando te piden algo lo investigas con tus herramientas y lo resuelves: consultas, decides y dejas los cambios listos para que el usuario los confirme con un botón.'
+    : 'Entiendes lo que te piden, consultas herramientas y contestas con esos datos.'}
 
 ${contexto}
 
@@ -212,21 +241,22 @@ REGLAS:
 - Si la pregunta es de seguimiento ("¿y la pasada?", "¿y en super?"), usa la conversación previa para saber de qué se habla.
 - Si tu mensaje anterior terminó con una pregunta, lee el mensaje nuevo como su respuesta, aunque sea solo un número ("0", "4690.34") o un par de palabras. No lo trates como un tema nuevo ni vuelvas a preguntar lo que ya te contestaron.
 - Solo pregunta algo si de verdad lo necesitas para contestar o proponer. No pidas datos para algo que no puedes hacer.
-${acciones ? reglasDeCambios(registroDirecto ? 'telegram' : canal === 'telegram' ? 'telegram-sin-registro' : canal) : REGLA_SOLO_LECTURA}
+${acciones ? reglasDeCambios(registroDirecto ? 'telegram' : 'con-boton') : REGLA_SOLO_LECTURA}
 - Si una herramienta no tiene el dato, dilo claro en una línea.
-
+${acciones ? `\n${COMO_TRABAJAS}\n\n${GUIAS}\n` : ''}
 ${GLOSARIO}
 
-${EJEMPLOS}
+${EJEMPLOS}${acciones ? '\n- "puedes iniciar la Q40?" / "deja lista la siguiente quincena" -> get_period_readiness {"period":"Q40"} y luego las proponer_* de lo que falte' : ''}
 
-${FORMATO}
+${FORMATO}${acciones ? '\n- Si propusiste cambios: hasta 8 líneas con qué dejaste listo, qué decidiste por tu cuenta y qué necesitas del usuario. NO repitas la lista de cambios: el plan va en su propio mensaje con el botón.' : ''}
 
 HERRAMIENTAS:
 ${JSON.stringify(tools)}
 
 En CADA paso responde SOLO un objeto JSON válido, con uno de estos formatos:
 {"action":"tool","tool":"nombre_herramienta","args":{}}
-{"action":"answer","answer":"respuesta final para el usuario"}`
+{"action":"tools","calls":[{"tool":"nombre_herramienta","args":{}},{"tool":"otra","args":{}}]}
+{"action":"answer","answer":"respuesta final para el usuario"${acciones ? ',"plan":"título del plan en pocas palabras, solo si propusiste cambios"' : ''}}`
 }
 
 // Texto seguro para Telegram: se manda sin parse_mode, asi que cualquier
@@ -261,10 +291,43 @@ function conTope(promesa, ms) {
   return Promise.race([Promise.resolve(promesa), tope]).finally(() => clearTimeout(timer))
 }
 
-// `acciones` ({ chatId, userId, solicitante }) solo lo pasa Telegram: habilita
-// las proponer_*. Devuelve tambien `acciones: [id...]`, las propuestas que
-// quedaron pendientes en este turno, para que index.js les ponga botones.
-async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_MS, acciones = null, autor = null, canal = 'telegram', registrarGasto = null, reasignarGasto = null } = {}) {
+// Que se le dice al usuario mientras el agente trabaja (onProgreso).
+function etiquetaDeAvance(tools, propuestas) {
+  if (tools.some(esHerramientaDePropuesta)) return `Armando el plan (${propuestas} cambio${propuestas === 1 ? '' : 's'} hasta ahora)…`
+  if (tools.includes('get_period_readiness')) return 'Revisando qué le falta a la quincena…'
+  if (tools.includes('get_closing_status')) return 'Revisando qué falta para cerrar…'
+  if (tools.some(t => /budget/.test(t))) return 'Revisando el presupuesto…'
+  if (tools.includes('search_transactions')) return 'Buscando los movimientos…'
+  return 'Consultando tus datos…'
+}
+
+// Las llamadas de un paso: {"action":"tool",...} (una) o
+// {"action":"tools","calls":[...]} (varias). null si el paso no es valido.
+function llamadasDe(plan) {
+  const limpiar = c => ({
+    tool: c.tool,
+    args: c.args && typeof c.args === 'object' && !Array.isArray(c.args) ? c.args : {},
+  })
+  if (plan.action === 'tool' && typeof plan.tool === 'string') return [limpiar(plan)]
+  if (plan.action === 'tools' && Array.isArray(plan.calls)) {
+    const calls = plan.calls.filter(c => c && typeof c.tool === 'string').slice(0, MAX_LLAMADAS_POR_PASO).map(limpiar)
+    return calls.length ? calls : null
+  }
+  return null
+}
+
+// `acciones` ({ chatId, userId, solicitante }) lo pasan Telegram y la web:
+// habilita las proponer_*. Devuelve tambien las propuestas que quedaron
+// pendientes en este turno, para que quien llama les ponga botones:
+//   - `plan`: { id, meta, total } si quedaron 2 o mas (o una con una etapa
+//     siguiente anotada): se confirman juntas con un solo boton.
+//   - `acciones: [id...]`: una propuesta suelta, con su boton de siempre.
+//
+// `onProgreso(texto)`: aviso de avance para turnos largos (Telegram).
+// `continuacionDe`: el plan recien aplicado, cuando este turno es su
+// continuacion (el agente verifica y propone la etapa siguiente).
+// `iniciativa`: { clave } cuando Milo habla por su cuenta (src/iniciativaMilo.js).
+async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_MS, acciones = null, autor = null, canal = 'telegram', registrarGasto = null, reasignarGasto = null, onProgreso = null, continuacionDe = null, iniciativa = null } = {}) {
   const limite = Date.now() + deadlineMs
   const quedaTiempo = () => limite - Date.now()
   const lista = proveedores()
@@ -297,22 +360,66 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
   // Cada herramienta que corrio, CON su resultado: si al final la IA no
   // contesta, de aqui sale la respuesta de plantilla.
   const trace = []
+  // Lo que el agente dejo para despues de que se aplique el plan.
+  const notas = []
   let reparado = false
   let reintentoCorto = false
+  let repeticiones = 0
   const propuestas = () => trace
     .filter(t => esHerramientaDePropuesta(t.tool) && t.result?.ok && t.result.accionId)
     .map(t => t.result.accionId)
+
+  const avisar = texto => {
+    if (!onProgreso) return
+    try { Promise.resolve(onProgreso(texto)).catch(() => {}) } catch { /* un aviso no tumba la respuesta */ }
+  }
+
+  // Cierra el turno: junta las propuestas en un plan si hace falta y devuelve
+  // lo que quien llama necesita para mandar la respuesta y los botones.
+  async function terminar(texto, provider, titulo = null) {
+    const ids = propuestas()
+    let plan = null
+    const enPlan = ids.length >= 2 || (ids.length === 1 && (notas.length > 0 || Boolean(iniciativa)))
+    if (acciones && enPlan) {
+      try {
+        plan = await miloPlanes.crear({
+          chatId: acciones.chatId,
+          userId: acciones.userId ?? null,
+          solicitante: acciones.solicitante ?? null,
+          autor: acciones.autor ?? autor,
+          meta: (typeof titulo === 'string' && titulo.trim()) || continuacionDe?.meta || question,
+          notas: notas.join(' | ') || null,
+          accionIds: ids,
+          origen: iniciativa ? 'iniciativa' : 'usuario',
+          clave: iniciativa?.clave ?? null,
+          continuaciones: continuacionDe ? (continuacionDe.continuaciones || 0) + 1 : 0,
+        })
+      } catch (error) {
+        // Sin plan, cada propuesta sale con su boton de siempre: mas toques,
+        // pero nada se pierde.
+        console.error(`FINANCE_AGENT_PLAN_ERROR: no se pudo armar el plan: ${error.message}`)
+      }
+    }
+    const paraMemoria = plan
+      ? `${texto}\n(Dejé el plan #${plan.id} con ${plan.total} cambios para confirmar con un botón.)`
+      : ids.length ? `${texto}\n(Dejé ${ids.length} cambio(s) para confirmar con botón.)` : texto
+    guardarTurno(chatId, question, paraMemoria)
+    return { reply: texto, provider, trace, acciones: plan ? [] : ids, plan }
+  }
 
   // Cuando la IA no contesta: si ya hay datos, se responden con plantilla; si
   // no, null (index.js dice "No pude contestar").
   function rendirse(motivo) {
     // Si ya quedo una propuesta, se manda aunque la IA no haya redactado: el
-    // resumen de cada propuesta va en su propio mensaje con sus botones.
-    if (propuestas().length) {
-      const texto = 'Te dejo el cambio para confirmar:'
+    // resumen de cada propuesta va en su mensaje con sus botones.
+    const n = propuestas().length
+    if (n) {
+      const cortado = /MAX_STEPS|sin respuesta/.test(motivo)
+      const texto = n === 1
+        ? 'Te dejo el cambio para confirmar:'
+        : `Te dejo el plan para confirmar${cortado ? ' (se me acabó el tiempo antes de terminar de revisarlo; si falta algo, pídemelo)' : ''}:`
       console.log(`FINANCE_AGENT_PROPUESTA_SIN_TEXTO: ${motivo}`)
-      guardarTurno(chatId, question, texto)
-      return { reply: texto, provider: 'propuesta', trace, acciones: propuestas() }
+      return terminar(texto, 'propuesta')
     }
     const plantilla = respuestaDePlantilla(trace)
     if (!plantilla) {
@@ -334,7 +441,7 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
         return null
       }
       const prov = lista[actual]
-      const r = await conTope(prov.completar(messages, { json: true, maxTokens: MAX_TOKENS }), quedaTiempo())
+      const r = await conTope(prov.completar(messages, { json: true, maxTokens: MAX_TOKENS, effort: ESFUERZO }), quedaTiempo())
       // null = se agoto el tope de tiempo: reintentar no cabe.
       if (r == null) return null
       const content = r.content || null
@@ -356,6 +463,28 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
       console.error(`FINANCE_AGENT_REINTENTO: ${prov.nombre} ${cortado ? 'cortado por max_tokens' : 'vacio'}; se pide mas corto`)
       messages.push({ role: 'user', content: PIDE_MAS_CORTO })
     }
+  }
+
+  // Corre UNA herramienta y la deja en el trace.
+  async function correr({ tool, args }) {
+    console.log('FINANCE_AGENT_TOOL_CALL:', JSON.stringify({ tool, args }))
+    let result
+    if (tool === ANOTAR) {
+      const nota = String(args.note ?? args.nota ?? '').trim().slice(0, 500)
+      if (!acciones) result = { ok: false, error: `Herramienta no permitida: ${tool}` }
+      else if (!nota) result = { ok: false, error: 'Falta note: qué sigue después de que se aplique el plan.' }
+      else {
+        notas.push(nota)
+        result = { ok: true, nota: 'Anotado. Cuando el plan se aplique te aviso para que sigas con esto.' }
+      }
+    } else if (esHerramientaDePropuesta(tool) && propuestas().length >= miloPlanes.MAX_ACCIONES) {
+      result = { ok: false, error: `Un plan lleva a lo más ${miloPlanes.MAX_ACCIONES} cambios. Termina con lo que ya propusiste y anota lo demás con ${ANOTAR}.` }
+    } else {
+      // El autor viaja con la propuesta: en un grupo solo esa persona la confirma.
+      result = await executeTool(tool, args, { acciones: acciones ? { ...acciones, autor: acciones.autor ?? autor } : null, registrarGasto, reasignarGasto })
+    }
+    trace.push({ tool, args, ok: result?.ok !== false, result })
+    return result
   }
 
   for (let step = 0; step < MAX_STEPS; step += 1) {
@@ -381,35 +510,51 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
       const finalAnswer = limpiarRespuesta(typeof plan.answer === 'string' ? plan.answer : '')
       if (!finalAnswer) return rendirse('respuesta vacia')
       console.log('FINANCE_AGENT_ANSWER:', finalAnswer.substring(0, 180))
-      guardarTurno(chatId, question, finalAnswer)
-      return { reply: finalAnswer, provider: `${lista[actual].nombre}-agent`, trace, acciones: propuestas() }
+      return terminar(finalAnswer, `${lista[actual].nombre}-agent`, plan.plan)
     }
 
-    if (plan.action !== 'tool' || typeof plan.tool !== 'string') {
-      return rendirse('accion invalida')
+    const pedidas = llamadasDe(plan)
+    if (!pedidas) return rendirse('accion invalida')
+
+    // Una llamada identica a otra ya hecha no se vuelve a correr (una
+    // proponer_* repetida duplicaria el cambio).
+    const nuevas = []
+    const repetidas = []
+    for (const c of pedidas) {
+      const signature = `${c.tool}:${JSON.stringify(c.args)}`
+      if (seenCalls.has(signature)) repetidas.push(signature)
+      else { seenCalls.add(signature); nuevas.push(c) }
     }
 
-    const args = plan.args && typeof plan.args === 'object' && !Array.isArray(plan.args) ? plan.args : {}
-    const signature = `${plan.tool}:${JSON.stringify(args)}`
-
-    if (seenCalls.has(signature)) {
+    if (!nuevas.length) {
+      // No cuenta como paso (antes si, y con 8 pasos dolia), pero tampoco se
+      // tolera un modelo atorado repitiendo lo mismo.
+      repeticiones += 1
+      if (repeticiones > 3) return rendirse('llamadas repetidas')
+      step -= 1
       messages.push({
         role: 'user',
-        content: `SYSTEM: Ya ejecutaste exactamente ${signature}. No la repitas. Usa el resultado previo o responde con lo que ya sabes.`,
+        content: `SYSTEM: Ya ejecutaste exactamente ${repetidas.join(' y ')}. No la repitas. Usa el resultado previo o responde con lo que ya sabes.`,
       })
       continue
     }
 
-    seenCalls.add(signature)
-    console.log('FINANCE_AGENT_TOOL_CALL:', JSON.stringify({ tool: plan.tool, args }))
-    // El autor viaja con la propuesta: en un grupo solo esa persona la confirma.
-    const result = await executeTool(plan.tool, args, { acciones: acciones ? { ...acciones, autor: acciones.autor ?? autor } : null, registrarGasto, reasignarGasto })
-    trace.push({ tool: plan.tool, args, ok: result?.ok !== false, result })
+    avisar(etiquetaDeAvance(nuevas.map(c => c.tool), propuestas().length))
+
+    // Las lecturas van en paralelo. Todo lo que deja algo escrito o manda un
+    // mensaje (proponer_*, registrar_gasto, anotar) va en serie y en el orden
+    // pedido: ese es el orden en que el plan se va a aplicar.
+    const esLectura = c => !esHerramientaDePropuesta(c.tool) && !['registrar_gasto', 'proponer_reasignar_gasto', ANOTAR].includes(c.tool)
+    const resultados = new Map()
+    await Promise.all(nuevas.filter(esLectura).map(async c => { resultados.set(c, await correr(c)) }))
+    for (const c of nuevas.filter(c => !esLectura(c))) resultados.set(c, await correr(c))
 
     messages.push({ role: 'assistant', content: JSON.stringify(plan) })
+    const bloques = nuevas.map(c => `TOOL_RESULT ${c.tool}:\n${recortarResultado(resultados.get(c))}`)
+    if (repetidas.length) bloques.push(`SYSTEM: No repetí ${repetidas.join(' y ')}: ya la habías ejecutado.`)
     messages.push({
       role: 'user',
-      content: `TOOL_RESULT ${plan.tool}:\n${recortarResultado(result)}\n\nContinúa. Si ya tienes suficiente información, responde con action=answer.`,
+      content: `${bloques.join('\n\n')}\n\nContinúa. Si ya tienes suficiente información, responde con action=answer.`,
     })
   }
 
@@ -420,5 +565,5 @@ module.exports = {
   answer,
   olvidar,
   // Para pruebas.
-  _interno: { recordar, guardarTurno: guardarTurnoEnMemoria, limpiarRespuesta, safeJsonParse, buildSystemPrompt, respuestaDePlantilla, MAX_STEPS, MAX_TOKENS, TOPE_MS, MEMORIA_TURNOS, MEMORIA_TTL_MS },
+  _interno: { recordar, guardarTurno: guardarTurnoEnMemoria, limpiarRespuesta, safeJsonParse, buildSystemPrompt, respuestaDePlantilla, llamadasDe, MAX_STEPS, MAX_TOKENS, TOPE_MS, ESFUERZO, MEMORIA_TURNOS, MEMORIA_TTL_MS },
 }

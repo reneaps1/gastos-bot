@@ -576,9 +576,51 @@ model MiloAccion {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz()
   expiraEn    DateTime  @map("expira_en") @db.Timestamptz()
   ejecutadaEn DateTime? @map("ejecutada_en") @db.Timestamptz()
+  // Si la accion es parte de un plan (src/miloPlanes.js): a cual pertenece y
+  // en que orden se aplica. Una accion suelta los deja vacios.
+  planId      Int?      @map("plan_id")
+  orden       Int?
+
+  plan MiloPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
 
   @@index([chatId, estado], name: "idx_milo_acciones_chat_estado")
+  @@index([planId, orden], name: "idx_milo_acciones_plan")
   @@map("milo_acciones")
+}
+
+// Planes del agente de Milo (src/miloPlanes.js): varias acciones propuestas
+// para una misma meta, que se aplican EN ORDEN con un solo toque de
+// "Confirmar todo". Ver la migracion 20261130120000_milo_planes.
+model MiloPlan {
+  id             Int       @id @default(autoincrement())
+  chatId         String    @map("chat_id") @db.VarChar(40)
+  userId         Int?      @map("user_id")
+  solicitante    String?   @db.VarChar(60)
+  // Id de quien lo pidio en su canal (en Telegram, el id de usuario). Vacio
+  // en la web y en los planes que Milo propone por iniciativa propia.
+  autor          String?   @db.VarChar(40)
+  // Lo que se pidio, en una linea: es el titulo del mensaje del plan.
+  meta           String
+  // Lo que el agente dejo para una etapa siguiente (la lee al continuar).
+  notas          String?
+  // 'usuario' | 'iniciativa'
+  origen         String    @default("usuario") @db.VarChar(15)
+  // Candado de la iniciativa: un plan por motivo y quincena ("inicio:Q40").
+  clave          String?   @unique @db.VarChar(60)
+  // 'pendiente' | 'ejecutando' | 'ejecutado' | 'parcial' | 'cancelado' |
+  // 'desglosado' | 'expirado' | 'sin_cambios'
+  estado         String    @default("pendiente") @db.VarChar(15)
+  // Cuantas veces se ha encadenado esta meta (plan -> confirmar -> plan).
+  continuaciones Int       @default(0)
+  resultado      Json?
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  expiraEn       DateTime  @map("expira_en") @db.Timestamptz()
+  ejecutadoEn    DateTime? @map("ejecutado_en") @db.Timestamptz()
+
+  acciones MiloAccion[]
+
+  @@index([chatId, estado], name: "idx_milo_planes_chat_estado")
+  @@map("milo_planes")
 }
 
 // Memoria de conversacion de Milo (src/memoriaMilo.js): las ultimas vueltas
