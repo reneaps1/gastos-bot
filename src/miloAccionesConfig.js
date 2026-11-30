@@ -10,9 +10,11 @@
 //   - Cambiar el TIPO de una categoria (Gasto/Ingreso/Ahorro): la ruta no
 //     actualiza los movimientos ni las lineas que ya la usan y los totales se
 //     descuadran. Eso se queda en el dashboard (Admin de categorias).
-//   - Cambiar fechas o codigo de una quincena: mueve que movimientos caen en
-//     cada periodo. Se queda en Configuracion > Quincenas. Lo que si se ofrece
-//     (2026-11-30) es AGREGAR un periodo despues del ultimo: no mueve nada.
+//   - Cambiar fechas o codigo de una quincena a discrecion: mueve que
+//     movimientos caen en cada periodo. Se queda en Configuracion > Quincenas.
+//     Lo que si se ofrece (2026-11-30): AGREGAR un periodo despues del ultimo
+//     (no mueve nada) e INICIAR antes la quincena siguiente (quincena.iniciar:
+//     adelanta su inicio a hoy o a un dia futuro y recorta la anterior).
 //   - La contraseña y el login.
 
 function crearTiposConfig(h) {
@@ -303,6 +305,142 @@ function crearTiposConfig(h) {
         // Solo las referencias: sin fechas ni codigo, la ruta no toca nada mas.
         await dashboardApi.llamar('PUT', `/api/quincenas/${payload.id}`, { body: payload.cambios, actor: ctx.actor, userId: ctx.userId })
         return { mensaje: `Listo: actualicé las referencias de ${payload.codigo}.`, resultado: { id: payload.id } }
+      },
+    },
+
+    // ---- Iniciar una quincena antes de su fecha ------------------------------------
+    // "Inicia la Q40" (Rene, 2026-11-30, el ultimo dia de la Q39): que la
+    // siguiente quincena sea la ACTIVA desde hoy, porque el pago llego antes.
+    // Las quincenas siguen el dia real de pago y las fechas cargadas son
+    // proyecciones; la quincena activa sale de la fecha, asi que iniciar es
+    // mover el corte: la anterior termina un dia antes de `fecha` y esta empieza
+    // en `fecha`.
+    //
+    // Es el UNICO cambio de fechas que se ofrece por chat, y es acotado: solo
+    // adelanta el inicio de una quincena que todavia no empieza, a hoy o a un
+    // dia futuro. No mueve ningun movimiento: cada uno conserva su quincena (la
+    // ruta del dashboard solo avisa), y el resumen dice cuantos ya registrados
+    // se quedan en la anterior.
+    'quincena.iniciar': {
+      async preparar(args) {
+        const { fechaMexico } = require('./financeUtils')
+        const hoy = fechaMexico()
+        const iso = d => new Date(d).toISOString().slice(0, 10)
+        const masDias = (fecha, n) => { const d = new Date(`${fecha}T00:00:00.000Z`); d.setUTCDate(d.getUTCDate() + n); return iso(d) }
+
+        const q = await resolvePeriod(args.period || 'siguiente')
+        if (!q) return { ok: false, error: `No encontré la quincena ${args.period || 'siguiente'}. Si todavía no está cargada, primero proponer_crear_periodo.` }
+
+        const pedida = String(args.date ?? '').trim()
+        const t = normalize(pedida)
+        const fecha = !pedida || t === 'hoy' ? hoy : t === 'manana' || t === 'mañana' ? masDias(hoy, 1) : h.parseFecha(pedida)
+        if (!fecha) return { ok: false, error: `No entendí la fecha "${args.date}". Usa YYYY-MM-DD, hoy o mañana.` }
+
+        const inicio = iso(q.fechaInicio)
+        if (inicio <= hoy) {
+          return { ok: false, error: `${q.codigo} ya empezó el ${inicio}${iso(q.fechaFin) >= hoy ? ': es la quincena activa' : ' y ya terminó'}. No hay nada que iniciar.` }
+        }
+        if (fecha === inicio) return { ok: false, error: `${q.codigo} ya está programada para empezar el ${inicio}. No hay nada que cambiar.` }
+        if (fecha > inicio) return { ok: false, error: `Solo puedo ADELANTAR el inicio de ${q.codigo} (hoy empieza el ${inicio}). Retrasarlo se hace en Configuración → Períodos de pago.` }
+        if (fecha < hoy) return { ok: false, error: `No puedo iniciar ${q.codigo} en una fecha que ya pasó (${fecha}): los movimientos de esos días ya quedaron en la quincena anterior. Usa hoy o una fecha futura.` }
+
+        // La quincena que se recorta: la que toca el dia en que esta empezaria.
+        const anterior = await prisma.quincena.findFirst({ where: { fechaInicio: { lt: q.fechaInicio } }, orderBy: { fechaInicio: 'desc' } })
+        let recorte = null
+        if (anterior && iso(anterior.fechaFin) >= fecha) {
+          const nuevoFin = masDias(fecha, -1)
+          if (nuevoFin < iso(anterior.fechaInicio)) {
+            return { ok: false, error: `No puedo: ${anterior.codigo} empezó el ${iso(anterior.fechaInicio)} y se quedaría sin días.` }
+          }
+          recorte = { id: anterior.id, codigo: anterior.codigo, finAntes: iso(anterior.fechaFin), finNuevo: nuevoFin }
+        }
+
+        // Lo ya registrado en la anterior con fecha de `fecha` en adelante se
+        // queda donde esta: se avisa, no se mueve.
+        let yaRegistrados = 0
+        let pagosProgramados = 0
+        if (recorte) {
+          const desde = new Date(`${fecha}T00:00:00.000Z`)
+          ;[yaRegistrados, pagosProgramados] = await Promise.all([
+            prisma.transaccion.count({ where: { quincenaId: recorte.id, fecha: { gte: desde } } }),
+            prisma.creditoPago.count({ where: { quincenaId: recorte.id, fechaPagoProgramada: { gte: desde } } }).catch(() => 0),
+          ])
+        }
+
+        const cuando = fecha === hoy ? 'hoy' : fecha === masDias(hoy, 1) ? 'mañana' : `el ${h.fechaCorta(fecha)}`
+        return {
+          ok: true,
+          payload: { id: q.id, codigo: q.codigo, fecha, inicioAntes: inicio, recorte },
+          resumen: [
+            `Iniciar ${q.codigo} ${cuando} (${h.fechaCorta(fecha)})`,
+            `• ${q.codigo} empieza: ${h.fechaCorta(inicio)} → ${h.fechaCorta(fecha)}`,
+            recorte ? `• ${recorte.codigo} termina: ${h.fechaCorta(recorte.finAntes)} → ${h.fechaCorta(recorte.finNuevo)}` : null,
+            `• Lo que registres desde ${cuando} cae en ${q.codigo}.`,
+            yaRegistrados ? `• ${yaRegistrados} movimiento(s) ya registrados con fecha del ${h.fechaCorta(fecha)} en adelante se quedan en ${recorte.codigo}.` : null,
+            pagosProgramados ? `• ${pagosProgramados} pago(s) de crédito programados en esos días se quedan en ${recorte.codigo}.` : null,
+          ].filter(Boolean).join('\n'),
+          yaRegistrados,
+        }
+      },
+      async yaAplicada(payload) {
+        const iso = d => new Date(d).toISOString().slice(0, 10)
+        const q = await prisma.quincena.findUnique({ where: { id: payload.id } })
+        if (!q || iso(q.fechaInicio) !== payload.fecha) return null
+        if (payload.recorte) {
+          const a = await prisma.quincena.findUnique({ where: { id: payload.recorte.id } })
+          if (!a || iso(a.fechaFin) !== payload.recorte.finNuevo) return null
+        }
+        return { mensaje: `${payload.codigo} ya empezaba el ${payload.fecha}.`, resultado: { id: payload.id } }
+      },
+      async ejecutar(payload, ctx) {
+        const iso = d => new Date(d).toISOString().slice(0, 10)
+        const q = await prisma.quincena.findUnique({ where: { id: payload.id } })
+        if (!q) throw new Error(`La quincena ${payload.codigo} ya no existe.`)
+        const inicioActual = iso(q.fechaInicio)
+        if (inicioActual !== payload.inicioAntes && inicioActual !== payload.fecha) {
+          throw new Error(`Las fechas de ${payload.codigo} cambiaron desde que te lo propuse. Pídemelo otra vez.`)
+        }
+        const opts = { actor: ctx.actor, userId: ctx.userId }
+        const r = payload.recorte
+        let recortada = false
+        if (r) {
+          const a = await prisma.quincena.findUnique({ where: { id: r.id } })
+          if (!a) throw new Error(`La quincena ${r.codigo} ya no existe.`)
+          const finActual = iso(a.fechaFin)
+          if (finActual !== r.finAntes && finActual !== r.finNuevo) {
+            throw new Error(`Las fechas de ${r.codigo} cambiaron desde que te lo propuse. Pídemelo otra vez.`)
+          }
+          // Primero se recorta la anterior: al reves, la ruta rechaza el
+          // traslape.
+          if (finActual !== r.finNuevo) {
+            await dashboardApi.llamar('PUT', `/api/quincenas/${r.id}`, { body: { fechaFin: r.finNuevo }, ...opts })
+            recortada = true
+          }
+        }
+        if (inicioActual !== payload.fecha) {
+          try {
+            await dashboardApi.llamar('PUT', `/api/quincenas/${payload.id}`, { body: { fechaInicio: payload.fecha }, ...opts })
+          } catch (error) {
+            // A medias quedarian dias SIN quincena (y el bot no podria
+            // registrar gastos hoy): se regresa la anterior a como estaba.
+            if (recortada) {
+              try {
+                await dashboardApi.llamar('PUT', `/api/quincenas/${r.id}`, { body: { fechaFin: r.finAntes }, ...opts })
+              } catch (otro) {
+                console.error(`MILO_INICIAR_QUINCENA_A_MEDIAS: ${r.codigo} quedo recortada al ${r.finNuevo} y ${payload.codigo} no se movio: ${otro.message}`)
+                throw new Error(`${r.codigo} quedó terminando el ${r.finNuevo} pero ${payload.codigo} no se movió (${error.message}). Reintenta con el mismo botón para completarlo.`)
+              }
+            }
+            throw error
+          }
+        }
+        // El bot cachea las quincenas 2 minutos: sin esto, el siguiente gasto
+        // todavia caeria en la anterior.
+        try { require('./quincenas').invalidar() } catch { /* el cache se refresca solo */ }
+        return {
+          mensaje: `Listo: ${payload.codigo} empieza el ${payload.fecha}${r ? ` y ${r.codigo} termina el ${r.finNuevo}` : ''}.`,
+          resultado: { id: payload.id },
+        }
       },
     },
 

@@ -488,7 +488,7 @@ El 2026-11-14 Milo pregunto "¿que saldo hay en BBVA?" y el "0" de respuesta nun
 - Son 12 vueltas y 30 minutos. La tabla no es un historial: se borra lo que tenga mas de 24 horas en cada escritura.
 - La base es respaldo, no requisito: si falla, Milo contesta igual con el cache y deja `MILO_MEMORIA_ERROR`.
 - Un gasto registrado tambien queda en la memoria ("200 super" y luego "cambia ese a 250").
-- El agente no pide datos para algo que no puede guardar. Desde el 2026-11-16 ya propone presupuesto, deudas y configuracion; lo unico que manda al dashboard es cambiar fechas o codigo de un periodo que ya existe, el tipo de una categoria y la contrasena.
+- El agente no pide datos para algo que no puede guardar. Desde el 2026-11-16 ya propone presupuesto, deudas y configuracion; lo unico que manda al dashboard es cambiar a discrecion fechas o codigo de un periodo (iniciar antes la quincena siguiente si lo hace), el tipo de una categoria y la contrasena.
 - Pruebas: `scripts/test-memoria-milo.js` y los casos HC1-HC4 de `scripts/test-telegram-flow.js`.
 
 #### Milo es un agente: metas, planes, continuacion e iniciativa (2026-11-30)
@@ -517,7 +517,12 @@ Mientras trabaja, Telegram mantiene "escribiendo..." y, pasados 20 s (`MILO_AVAN
 
 **El prompt.** Ante una meta: investiga, decide lo que tenga un default razonable (y lo dice), propone TODO en el mismo turno. Tiene prohibido contestar "no puedo" a secas o devolver un menu: si lo pedido al pie de la letra no existe, hace lo mas cercano que si sirve. Pregunta solo lo que nada mas el usuario sabe, todo junto al final, y aun asi propone lo que no depende de la respuesta.
 
-**"Iniciar una quincena" no existe como operacion**: una quincena empieza sola en su fecha. Lo que si existe es dejarla lista, que en el dashboard son pasos sueltos en cuatro pantallas. `get_period_readiness` (`src/preparacionQuincena.js`) los junta en una lectura: lineas que ya tiene, lineas que faltan, referencias, pendientes de la anterior, antiguedad del corte y periodos cargados.
+**Iniciar una quincena y dejarla lista son dos cosas.** La primera version de este cambio las confundio: a "inicia la Q40" (el 30 de noviembre, ultimo dia de la Q39) Milo la dejo lista y contesto que "no empieza hasta mañana". La preparacion estaba bien, pero Rene habia pedido INICIARLA.
+
+- **Iniciar** (`proponer_iniciar_quincena`, tipo `quincena.iniciar`): que la quincena siguiente sea la activa desde hoy, porque el pago llego antes. La quincena activa sale de la fecha, asi que iniciar es mover el corte: la anterior termina un dia antes y esta empieza hoy (o en un dia futuro). Son dos `PUT /api/quincenas/[id]`, primero el recorte de la anterior (al reves la ruta rechaza el traslape); si el segundo falla se deshace el primero, para no dejar dias sin quincena. No mueve movimientos: cada uno conserva su quincena y el resumen dice cuantos ya registrados se quedan en la anterior. Es el UNICO cambio de fechas que se ofrece por chat: solo adelanta, solo una quincena que aun no empieza, nunca a una fecha pasada. Al aplicarse tira el cache de quincenas del bot (`quincenas.invalidar()`), para que el siguiente gasto ya caiga en la nueva.
+- **Dejarla lista**: lineas, referencias, pendientes. En el dashboard son pasos sueltos en cuatro pantallas.
+
+"Inicia la Q40" pide las dos, en un solo plan, con el inicio primero. "Prepara la Q40" pide solo la segunda: no se mueven fechas si nadie pidio iniciarla. `get_period_readiness` (`src/preparacionQuincena.js`) los junta en una lectura: lineas que ya tiene, lineas que faltan, referencias, pendientes de la anterior, antiguedad del corte y periodos cargados.
 
 Las lineas que faltan se sacan de las DOS quincenas anteriores, porque lo mensual va una si y otra no. Cada candidata lleva su `pattern`:
 
@@ -530,7 +535,7 @@ Las lineas que faltan se sacan de las DOS quincenas anteriores, porque lo mensua
 
 Una serie recurrente que ya genero su ocurrencia en la quincena no se ofrece, y una serie MENSUAL que estuvo en la anterior tampoco. "Copiar presupuesto" NO es un endpoint nuevo: son N `presupuesto.crear` dentro de un plan, la misma ruta de siempre.
 
-Capacidades nuevas: `proponer_crear_periodo` (tipo `quincena.crear`, `POST /api/quincenas`; solo ALTA y solo despues del ultimo periodo cargado, con fechas proyectadas por la regla de `DEVELOPMENT_POLICY.md`) y `period` en `proponer_editar_movimiento` (pasar un movimiento a otra quincena sin cambiarle la fecha). Cambiar fechas o codigo de un periodo que ya existe sigue sin ofrecerse: mueve que movimientos caen en cada periodo.
+Capacidades nuevas: `proponer_crear_periodo` (tipo `quincena.crear`, `POST /api/quincenas`; solo ALTA y solo despues del ultimo periodo cargado, con fechas proyectadas por la regla de `DEVELOPMENT_POLICY.md`) y `period` en `proponer_editar_movimiento` (pasar un movimiento a otra quincena sin cambiarle la fecha). Fuera de iniciar antes la quincena siguiente, cambiar fechas o codigo de un periodo que ya existe sigue sin ofrecerse: mueve que movimientos caen en cada periodo.
 
 **Continuacion.** Aplicado un plan, el agente se vuelve a llamar con un evento de sistema (`miloPlanes.eventoDeContinuacion`): verifica leyendo de nuevo, reporta en pocas lineas y, si dejo una etapa anotada con `anotar_pendiente_del_plan` (las lineas de un periodo que acaba de crearse), propone el plan siguiente. A lo mas 3 vueltas por meta, y nunca tras un plan parcial o cancelado. En la web va en una peticion aparte (`accion: 'continuar'` en `POST /agente/web/planes/:id`), reclamada una sola vez.
 
@@ -552,7 +557,7 @@ Reglas que no se pueden relajar:
 - **La iniciativa solo propone.** Lo que manda es un plan pendiente, igual que cuando lo pide una persona.
 - **Solo Telegram y web.** WhatsApp sigue llamando al agente sin `acciones`: ni propone ni arma planes.
 
-Pruebas: `scripts/test-milo-planes.js` (planes, el bucle, continuacion, alta de periodos), `scripts/test-iniciativa-milo.js` (diagnostico e iniciativa), casos PL1-PL4 de `scripts/test-telegram-flow.js` y E2 de `scripts/test-agente-web.js`.
+Pruebas: `scripts/test-milo-planes.js` (planes, el bucle, continuacion, alta de periodos, iniciar una quincena), `scripts/test-iniciativa-milo.js` (diagnostico e iniciativa), casos PL1-PL4 de `scripts/test-telegram-flow.js` y E2 de `scripts/test-agente-web.js`.
 
 | Variable | Donde | Default |
 |---|---|---|

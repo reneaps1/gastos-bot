@@ -1005,7 +1005,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'get_period_readiness',
-    description: 'Qué le FALTA a una quincena para estar lista, en una sola llamada: si existe y cuándo empieza, las líneas que ya tiene, las líneas de las dos quincenas anteriores que no están en ella (missingFromPrevious, con monto, categoría y pattern: cada quincena, mensual que toca en esta, o solo en la anterior), lo que quedó por pagar en la anterior, sus referencias de ingreso/límite, la antigüedad del corte de liquidez y cuántos periodos quedan cargados. Úsala SIEMPRE que pidan iniciar, arrancar, abrir, preparar o dejar lista una quincena, y trae howTo con el cambio que corresponde a cada faltante.',
+    description: 'Qué le FALTA a una quincena para estar lista, en una sola llamada: si existe y cuándo empieza, las líneas que ya tiene, las líneas de las dos quincenas anteriores que no están en ella (missingFromPrevious, con monto, categoría y pattern: cada quincena, mensual que toca en esta, o solo en la anterior), lo que quedó por pagar en la anterior, sus referencias de ingreso/límite, la antigüedad del corte de liquidez y cuántos periodos quedan cargados. Úsala SIEMPRE que pidan iniciar, arrancar, abrir, preparar o dejar lista una quincena (junto con proponer_iniciar_quincena si piden iniciarla y aún no empieza), y trae howTo con el cambio que corresponde a cada faltante.',
     args: { period: '"siguiente" (default), "actual" o un código como Q40' },
   },
   {
@@ -1153,6 +1153,11 @@ const WRITE_TOOL_DEFINITIONS = [
     args: { period: '"actual" (default), "siguiente" o código', income: 'monto o "ninguna", opcional', spendingLimit: 'monto o "ninguna", opcional' },
   },
   {
+    name: 'proponer_iniciar_quincena',
+    description: 'Propone INICIAR la quincena siguiente ANTES de su fecha: que sea la quincena activa desde hoy (o desde date) porque el pago llegó antes. Mueve el corte: esa quincena empieza en date y la anterior termina un día antes. No mueve movimientos: los ya registrados se quedan en la anterior (el resumen dice cuántos). Solo sirve para una quincena que todavía no empieza; si ya empezó, la herramienta lo dice. No se aplica hasta que el usuario toca Confirmar.',
+    args: { period: '"siguiente" (default) o código como Q40', date: '"hoy" (default), "mañana" o YYYY-MM-DD; no puede ser una fecha pasada' },
+  },
+  {
     name: 'proponer_crear_periodo',
     description: 'Propone AGREGAR un periodo (quincena) nuevo después del último cargado. Sin argumentos usa el código y las fechas sugeridas (get_period_readiness: periodsAhead.suggestedNext). Las líneas de un periodo que todavía no existe se proponen DESPUÉS de crearlo: anótalo con anotar_pendiente_del_plan. No se crea hasta que el usuario toca Confirmar.',
     args: { code: 'código como Q43; default el que sigue', start: 'YYYY-MM-DD; default el día siguiente al último periodo', end: 'YYYY-MM-DD; default la fecha proyectada' },
@@ -1240,6 +1245,7 @@ const WRITE_TOOL_HANDLERS = {
   proponer_crear_categoria: herramientaDePropuesta('categoria.crear'),
   proponer_editar_categoria: herramientaDePropuesta('categoria.editar'),
   proponer_referencias_quincena: herramientaDePropuesta('quincena.referencias'),
+  proponer_iniciar_quincena: herramientaDePropuesta('quincena.iniciar'),
   proponer_crear_periodo: herramientaDePropuesta('quincena.crear'),
   proponer_crear_usuario: herramientaDePropuesta('usuario.crear'),
   proponer_editar_usuario: herramientaDePropuesta('usuario.editar'),

@@ -34,6 +34,13 @@ async function ensureFreshQuincenas() {
   return cachedQuincenas
 }
 
+// Tira el cache: el siguiente mensaje relee la tabla. Lo llama Milo al mover
+// el corte entre dos quincenas (quincena.iniciar), para que el gasto que
+// llegue enseguida caiga en la quincena correcta sin esperar 2 minutos.
+function invalidar() {
+  cachedQuincenasTime = 0
+}
+
 function getQuincenaForDate(date) {
   const y = date.getFullYear()
   const m = String(date.getMonth() + 1).padStart(2, '0')
@@ -58,4 +65,4 @@ function lastBusinessDayOfMonth(year, monthIndex0) {
   return d
 }
 
-module.exports = { SIN_QUINCENA, getQuincenaForDate, getCurrentQuincena, ensureFreshQuincenas, lastBusinessDayOfMonth }
+module.exports = { SIN_QUINCENA, getQuincenaForDate, getCurrentQuincena, ensureFreshQuincenas, invalidar, lastBusinessDayOfMonth }

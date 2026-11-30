@@ -191,7 +191,9 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
       end: fin,
       status: hoy < inicio ? 'no ha empezado' : hoy > fin ? 'ya terminó' : 'en curso',
       startsInDays: hoy < inicio ? finanzas.diasEntre(hoy, inicio) : 0,
-      note: 'Una quincena empieza sola en su fecha de inicio: no hay nada que "iniciar". Lo que sí se puede es dejarla lista.',
+      note: hoy < inicio
+        ? `Empieza sola el ${inicio}. Si el usuario pide INICIARLA ya (el pago llegó antes), eso es proponer_iniciar_quincena: la adelanta a hoy y recorta la anterior. Dejarla lista (líneas, referencias) es aparte y va en el mismo plan.`
+        : 'Ya empezó: no hay nada que iniciar. Lo que se puede es dejarla lista.',
     },
     previous: anterior ? { code: anterior.codigo, start: iso(anterior.fechaInicio), end: iso(anterior.fechaFin), ended: anteriorTermino, closed: Boolean(anterior.fechaCierre) } : null,
     ready: falta.length === 0,
@@ -226,6 +228,7 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
       suggestedNext: sugerirSiguientePeriodo(adelante.ultimo),
     },
     howTo: [
+      'Si pidieron INICIAR esta quincena y period.status es "no ha empezado": proponer_iniciar_quincena PRIMERO (va al principio del plan), y luego lo demás.',
       'Líneas que faltan: una proponer_crear_linea por cada una de missingFromPrevious con pattern "cada quincena" o "mensual, toca en esta", con period, description, amount, category y classification iguales (sin recurrent: es solo para esta quincena). Las de pattern "solo en la anterior" son puntuales o mensuales que no tocan: NO las propongas salvo que su nombre deje claro que van cada quincena, y di cuáles dejaste fuera. Con pattern null (sin historial) usa tu criterio por el nombre.',
       'Referencias: proponer_referencias_quincena con los valores de la anterior, si la anterior tenía propios.',
       'Periodos: si periodsAhead.count es menor a 2, proponer_crear_periodo (sin argumentos usa suggestedNext).',
