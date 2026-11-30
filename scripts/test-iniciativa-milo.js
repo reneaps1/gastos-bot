@@ -147,7 +147,10 @@ async function main() {
   console.log('\n=== 1: que le falta a la Q40 la vispera (30 de noviembre) ===')
   {
     const r = await preparacion.diagnostico(fakePrisma, q('Q40'), q('Q39'), { hoy: '2026-11-30' })
-    check('dice que no hay nada que "iniciar": empieza sola', r.period.status === 'no ha empezado' && r.period.startsInDays === 1 && /empieza sola/.test(r.period.note), JSON.stringify(r.period))
+    check('aun no empieza: dice cuando, y que iniciarla YA es proponer_iniciar_quincena', r.period.status === 'no ha empezado' && r.period.startsInDays === 1 && /Empieza sola el 2026-12-01/.test(r.period.note) && /proponer_iniciar_quincena/.test(r.period.note), JSON.stringify(r.period))
+    check('y el inicio va primero en el plan', /proponer_iniciar_quincena PRIMERO/.test(r.howTo[0]), r.howTo[0])
+    const yaEmpezo = await preparacion.diagnostico(fakePrisma, q('Q40'), q('Q39'), { hoy: '2026-12-03' })
+    check('ya empezada: no hay nada que iniciar', yaEmpezo.period.status === 'en curso' && /Ya empezó: no hay nada que iniciar/.test(yaEmpezo.period.note), yaEmpezo.period.note)
     const faltan = r.missingFromPrevious.map(l => `${l.name}@${l.from}`).join(',')
     check('candidatas de las DOS quincenas anteriores; ni la renta (serie ya presente) ni la cancelada', faltan === 'Super@Q39,Regalo@Q39,Salario@Q39,Colegiatura@Q38,Internet@Q38', faltan)
     const patron = nombre => r.missingFromPrevious.find(l => l.name === nombre)?.pattern

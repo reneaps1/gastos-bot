@@ -750,7 +750,7 @@ Object.assign(TIPOS, require('./miloAccionesPresupuesto').crearTiposPresupuesto(
 // ---- Configuracion (Fase B4) ---------------------------------------------------------
 // Cuentas, categorias, referencias de quincena, usuarios y formas de pago.
 Object.assign(TIPOS, require('./miloAccionesConfig').crearTiposConfig({
-  prisma, dashboardApi, formatMXN, parseMonto, parseId, normalize, elegirPorNombre,
+  prisma, dashboardApi, formatMXN, fechaCorta, parseMonto, parseId, normalize, parseFecha, elegirPorNombre,
 }))
 
 // ---- Cierre de quincena (Fase B2) y Ahorro / Deudas / Creditos (Fase B3) -----------

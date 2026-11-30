@@ -23,6 +23,8 @@
 //   G. Aplicado el plan, el agente continua: verifica y propone la etapa que
 //      dejo anotada, con un tope de vueltas.
 //   H. Alta de periodos: solo despues del ultimo cargado, con fechas proyectadas.
+//   I. Iniciar una quincena antes de su fecha: mueve el corte entre dos
+//      quincenas sin dejar dias sin quincena, y sin mover movimientos.
 
 process.env.TZ = 'America/Mexico_City'
 delete process.env.ANTHROPIC_API_KEY
@@ -46,6 +48,7 @@ let nextAccion = 1
 let nextPlan = 1
 const metodos = [{ id: 1, nombre: 'Efectivo' }]
 let quincenas = []
+let movimientosTardios = []
 
 const coincideEstado = (fila, estado) =>
   estado == null ? true : typeof estado === 'string' ? fila.estado === estado : estado.in ? estado.in.includes(fila.estado) : true
@@ -101,8 +104,12 @@ const fakePrisma = {
     findMany: async () => metodos,
     findFirst: async ({ where }) => metodos.find(m => m.nombre === where.nombre) || null,
   },
+  transaccion: { count: async ({ where }) => movimientosTardios.filter(t => t.quincenaId === where.quincenaId && t.fecha >= where.fecha.gte).length },
+  creditoPago: { count: async () => 0 },
   quincena: {
+    findUnique: async ({ where }) => quincenas.find(q => q.id === where.id) || null,
     findFirst: async ({ where = {}, orderBy } = {}) => {
+      if (where.fechaInicio?.lt) return [...quincenas].filter(q => q.fechaInicio < where.fechaInicio.lt).sort((a, b) => b.fechaInicio - a.fechaInicio)[0] || null
       if (where.codigo) return quincenas.find(q => q.codigo === (where.codigo.equals || where.codigo)) || null
       if (orderBy?.fechaFin === 'desc') return [...quincenas].sort((a, b) => b.fechaFin - a.fechaFin)[0] || null
       return quincenas[0] || null
@@ -113,13 +120,22 @@ const fakePrisma = {
 
 const llamadas = []
 let fallarEn = null // nombre de la forma de pago cuya alta falla
+let fallarRuta = null // (metodo, ruta, body) => true para que esa llamada falle
 const fakeDashboardApi = {
   isEnabled: () => true,
   DashboardApiError: Error,
   llamar: async (metodo, ruta, opts = {}) => {
     if (fallarEn && opts.body?.nombre === fallarEn) throw new Error('El dashboard no respondió')
+    if (fallarRuta && fallarRuta(metodo, ruta, opts.body)) { llamadas.push({ metodo, ruta, body: opts.body, fallo: true }); throw new Error('El dashboard no respondió') }
     llamadas.push({ metodo, ruta, body: opts.body, actor: opts.actor })
     if (ruta === '/api/metodos-pago') metodos.push({ id: 100 + metodos.length, nombre: opts.body.nombre })
+    // Lo que hace PUT /api/quincenas/:id: cambia las fechas que le mandan.
+    const mq = /^\/api\/quincenas\/(\d+)$/.exec(ruta)
+    if (mq && metodo === 'PUT') {
+      const q = quincenas.find(x => x.id === Number(mq[1]))
+      if (opts.body.fechaInicio) q.fechaInicio = new Date(`${opts.body.fechaInicio}T00:00:00Z`)
+      if (opts.body.fechaFin) q.fechaFin = new Date(`${opts.body.fechaFin}T00:00:00Z`)
+    }
     return { id: 99 }
   },
 }
@@ -130,7 +146,11 @@ let miloAcciones = null
 const corridas = []
 const espera = ms => new Promise(r => setTimeout(r, ms))
 const fakeMiloTools = {
-  resolvePeriod: async () => null,
+  resolvePeriod: async periodo => {
+    const p = String(periodo || '').toLowerCase()
+    if (p === 'siguiente') return quincenas.find(q => q.fechaInicio > new Date()) || null
+    return quincenas.find(q => q.codigo.toLowerCase() === p) || null
+  },
   esHerramientaDePropuesta: name => /^proponer_/.test(name),
   getToolDefinitions: () => [{ name: 'get_period_readiness' }, { name: 'proponer_crear_forma_pago' }],
   executeTool: async (name, args = {}, ctx = {}) => {
@@ -406,6 +426,81 @@ async function main() {
     check('frena un periodo absurdo', !largo.ok && /días/.test(largo.error))
     const c = await miloAcciones.confirmar({ accionId: p.accionId, chatId: CHAT, actor: 'Rene', quien: RENE })
     check('confirmar lo crea por la ruta del dashboard', c.ok && llamadas.length === 1 && llamadas[0].ruta === '/api/quincenas' && JSON.stringify(llamadas[0].body) === JSON.stringify({ codigo: 'Q43', fechaInicio: '2027-01-15', fechaFin: '2027-01-29', tipo: 'QUINCENAL' }), JSON.stringify(llamadas))
+  }
+
+  console.log('\n=== I: iniciar una quincena antes de su fecha ("inicia la Q40") ===')
+  {
+    // El 2026-11-30, ultimo dia de la Q39, Rene pidio "inicia la Q40" y Milo
+    // solo la preparo. Iniciar = que sea la quincena activa desde hoy: mover
+    // el corte entre las dos.
+    const { fechaMexico } = require(path.join(SRC, 'financeUtils'))
+    const hoy = fechaMexico()
+    const dia = n => { const x = new Date(`${hoy}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x }
+    const iso = x => x.toISOString().slice(0, 10)
+    const armar = () => {
+      quincenas = [
+        { id: 39, codigo: 'Q39', fechaInicio: dia(-17), fechaFin: dia(0) },
+        { id: 40, codigo: 'Q40', fechaInicio: dia(1), fechaFin: dia(14) },
+        { id: 41, codigo: 'Q41', fechaInicio: dia(15), fechaFin: dia(30) },
+      ]
+      movimientosTardios = []
+      llamadas.length = 0
+      fallarRuta = null
+    }
+    const q = codigo => quincenas.find(x => x.codigo === codigo)
+    const proponer = (args = {}) => miloAcciones.proponer('quincena.iniciar', args, CTX)
+    const tocar = id => miloAcciones.confirmar({ accionId: id, chatId: CHAT, actor: 'Rene', quien: RENE })
+
+    armar()
+    movimientosTardios = [{ quincenaId: 39, fecha: dia(0) }, { quincenaId: 39, fecha: dia(-3) }]
+    const p = await proponer({ period: 'Q40' })
+    check('propone iniciarla HOY y recortar la anterior a ayer', p.ok && /^Iniciar Q40 hoy/.test(p.resumen) && /Q40 empieza:/.test(p.resumen) && /Q39 termina:/.test(p.resumen), JSON.stringify(p))
+    check('avisa los movimientos de hoy que se quedan en la anterior (solo los de hoy)', /1 movimiento\(s\) ya registrados .* se quedan en Q39/.test(p.resumen), p.resumen)
+    check('proponer no cambia ninguna fecha', llamadas.length === 0 && iso(q('Q40').fechaInicio) === iso(dia(1)))
+
+    const c = await tocar(p.accionId)
+    check('confirmar: primero recorta la anterior y luego adelanta esta', c.ok && llamadas.length === 2 &&
+      llamadas[0].ruta === '/api/quincenas/39' && JSON.stringify(llamadas[0].body) === JSON.stringify({ fechaFin: iso(dia(-1)) }) &&
+      llamadas[1].ruta === '/api/quincenas/40' && JSON.stringify(llamadas[1].body) === JSON.stringify({ fechaInicio: hoy }), JSON.stringify(llamadas))
+    check('la Q40 es la quincena de hoy y no quedan dias sin quincena', iso(q('Q40').fechaInicio) === hoy && iso(q('Q39').fechaFin) === iso(dia(-1)))
+    check('solo manda las fechas: no toca codigo ni referencias', llamadas.every(l => Object.keys(l.body).length === 1))
+    check('lo dice claro', /Q40 empieza el/.test(c.texto) && /Q39 termina el/.test(c.texto), c.texto)
+    check('segundo toque: no vuelve a mover nada', !(await tocar(p.accionId)).ok && llamadas.length === 2)
+
+    const ya = await proponer({ period: 'Q40' })
+    check('una quincena que ya empezo no se "inicia": lo dice', !ya.ok && /ya empezó/.test(ya.error) && /quincena activa/.test(ya.error), JSON.stringify(ya))
+
+    armar()
+    check('sin periodo: la siguiente', (await proponer({})).ok)
+    const manana = await proponer({ period: 'Q41', date: iso(dia(10)) })
+    check('se puede adelantar a un dia futuro', manana.ok && /Q40 termina:/.test(manana.resumen), JSON.stringify(manana))
+    check('no a una fecha pasada', !(await proponer({ period: 'Q40', date: iso(dia(-2)) })).ok)
+    check('no retrasa el inicio (eso es del dashboard)', /ADELANTAR/.test((await proponer({ period: 'Q40', date: iso(dia(3)) })).error || ''))
+    check('la misma fecha que ya tiene: nada que cambiar', /nada que cambiar/.test((await proponer({ period: 'Q40', date: iso(dia(1)) })).error || ''))
+    check('no deja a la anterior sin dias', /sin días/.test((await proponer({ period: 'Q41', date: iso(dia(1)) })).error || ''), JSON.stringify(await proponer({ period: 'Q41', date: iso(dia(1)) })))
+    check('una quincena que no existe: manda a crearla', /proponer_crear_periodo/.test((await proponer({ period: 'Q77' })).error || ''))
+
+    // Si el segundo paso falla, no se dejan dias sin quincena: se deshace el primero.
+    armar()
+    const p2 = await proponer({ period: 'Q40' })
+    fallarRuta = (m, r, body) => r === '/api/quincenas/40' && body.fechaInicio
+    const f = await tocar(p2.accionId)
+    check('si falla a la mitad, regresa la anterior a como estaba', !f.ok && f.reintentable && iso(q('Q39').fechaFin) === hoy && iso(q('Q40').fechaInicio) === iso(dia(1)), `${f.texto} Q39=${iso(q('Q39').fechaFin)}`)
+    fallarRuta = null
+    const r2 = await tocar(p2.accionId)
+    check('y el mismo boton lo reintenta completo', r2.ok && iso(q('Q40').fechaInicio) === hoy && iso(q('Q39').fechaFin) === iso(dia(-1)), r2.texto)
+
+    // Si alguien cambio las fechas en el dashboard despues de la propuesta, no se aplica.
+    armar()
+    const p3 = await proponer({ period: 'Q40' })
+    q('Q40').fechaInicio = dia(2)
+    const d3 = await tocar(p3.accionId)
+    check('si las fechas cambiaron desde la propuesta, no se aplica', !d3.ok && /cambiaron desde que te lo propuse/.test(d3.texto) && llamadas.length === 0, d3.texto)
+
+    const prompt = financeAgent._interno.buildSystemPrompt('ctx', { acciones: true, canal: 'telegram', registroDirecto: true })
+    check('el prompt: "iniciar" es una orden de hacerla activa, no de explicar cuando empieza', /proponer_iniciar_quincena/.test(prompt) && /NUNCA contestes "empieza sola mañana"/.test(prompt))
+    check('el prompt: "dejar lista" no mueve fechas', /no muevas fechas si no te pidieron iniciarla/.test(prompt))
+    check('el prompt: lo propuesto no se cuenta en pasado', /jamás en pasado/.test(prompt))
   }
 
   console.log(`\n${pass} pasaron, ${fail} fallaron`)
