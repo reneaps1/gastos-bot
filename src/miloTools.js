@@ -1005,7 +1005,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'get_period_readiness',
-    description: 'Qué le FALTA a una quincena para estar lista, en una sola llamada: si existe y cuándo empieza, las líneas que ya tiene, las líneas de la anterior que no están en ella (missingFromPrevious, con monto y categoría para repetirlas), lo que quedó por pagar en la anterior, sus referencias de ingreso/límite, la antigüedad del corte de liquidez y cuántos periodos quedan cargados. Úsala SIEMPRE que pidan iniciar, arrancar, abrir, preparar o dejar lista una quincena, y trae howTo con el cambio que corresponde a cada faltante.',
+    description: 'Qué le FALTA a una quincena para estar lista, en una sola llamada: si existe y cuándo empieza, las líneas que ya tiene, las líneas de las dos quincenas anteriores que no están en ella (missingFromPrevious, con monto, categoría y pattern: cada quincena, mensual que toca en esta, o solo en la anterior), lo que quedó por pagar en la anterior, sus referencias de ingreso/límite, la antigüedad del corte de liquidez y cuántos periodos quedan cargados. Úsala SIEMPRE que pidan iniciar, arrancar, abrir, preparar o dejar lista una quincena, y trae howTo con el cambio que corresponde a cada faltante.',
     args: { period: '"siguiente" (default), "actual" o un código como Q40' },
   },
   {

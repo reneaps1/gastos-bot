@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
-import { Bot, Check, Loader2, RotateCcw, Send, UserRound, X } from 'lucide-react'
+import { Bot, Check, ListChecks, Loader2, RotateCcw, Send, UserRound, X } from 'lucide-react'
 import { avisarDatosCambiaron } from '@/lib/milo-eventos'
 
 // Chat con Milo, el mismo agente de Telegram, desde cualquier pagina del
@@ -23,11 +23,40 @@ interface Accion {
   reintentable?: boolean
 }
 
+// Un plan: varios cambios para una misma meta, que se aplican en orden con un
+// solo toque. Milo los arma cuando le piden una meta ("deja lista la Q40").
+interface Plan {
+  id: number
+  meta: string
+  cambios: string[]
+  estado: EstadoAccion
+  resultado?: string
+}
+
 interface Mensaje {
   id: string
   rol: 'yo' | 'milo' | 'error'
   texto: string
   acciones?: Accion[]
+  plan?: Plan
+}
+
+// Lo que el bot devuelve en /api/milo/chat y al continuar un plan.
+interface RespuestaMilo {
+  reply: string | null
+  error?: string
+  acciones?: { id: number; resumen: string }[]
+  plan?: { id: number; meta: string; acciones: { id: number; resumen: string }[] } | null
+}
+
+function mensajeDeMilo(r: RespuestaMilo): Mensaje {
+  return {
+    id: idLocal(),
+    rol: 'milo',
+    texto: r.reply as string,
+    acciones: (r.acciones || []).map(a => ({ id: a.id, resumen: a.resumen, estado: 'pendiente' as const })),
+    ...(r.plan ? { plan: { id: r.plan.id, meta: r.plan.meta, cambios: r.plan.acciones.map(a => a.resumen), estado: 'pendiente' as const } } : {}),
+  }
 }
 
 interface Usuario { id: number; nombre: string; activo?: boolean }
@@ -146,18 +175,11 @@ export function MiloChat() {
     setLento(false)
     const avisoLento = window.setTimeout(() => setLento(true), 8000)
     try {
-      const r = await postJson<{ reply: string | null; error?: string; acciones?: { id: number; resumen: string }[] }>(
-        '/api/milo/chat', { pregunta: limpia, chatId, usuario },
-      )
+      const r = await postJson<RespuestaMilo>('/api/milo/chat', { pregunta: limpia, chatId, usuario })
       if (!r.reply) {
         setMensajes(m => [...m, { id: idLocal(), rol: 'error', texto: r.error || 'No pude contestar eso ahora.' }])
       } else {
-        setMensajes(m => [...m, {
-          id: idLocal(),
-          rol: 'milo',
-          texto: r.reply as string,
-          acciones: (r.acciones || []).map(a => ({ id: a.id, resumen: a.resumen, estado: 'pendiente' as const })),
-        }])
+        setMensajes(m => [...m, mensajeDeMilo(r)])
       }
     } catch (error) {
       setMensajes(m => [...m, { id: idLocal(), rol: 'error', texto: error instanceof Error ? error.message : 'Milo tuvo un problema.' }])
@@ -198,6 +220,51 @@ export function MiloChat() {
       })
     }
   }, [actualizarAccion, chatId, router, usuario])
+
+  const actualizarPlan = useCallback((planId: number, cambio: Partial<Plan>) => {
+    setMensajes(m => m.map(msg => (msg.plan?.id === planId ? { ...msg, plan: { ...msg.plan, ...cambio } } : msg)))
+  }, [])
+
+  // Confirmar todo, cancelar o revisar uno por uno. Aplicado el plan, Milo lo
+  // verifica y propone la etapa siguiente si la habia (peticion aparte: puede
+  // tardar).
+  const resolverPlan = useCallback(async (planId: number, accion: 'confirmar' | 'cancelar' | 'revisar') => {
+    if (!chatId) return
+    actualizarPlan(planId, { estado: 'aplicando', resultado: undefined })
+    try {
+      const r = await postJson<{ ok: boolean; texto: string; reintentable?: boolean; continuar?: boolean; acciones?: { id: number; resumen: string }[] }>(
+        `/api/milo/planes/${planId}`, { accion, chatId, usuario },
+      )
+      if (!r.ok) {
+        actualizarPlan(planId, { estado: r.reintentable ? 'fallida' : 'cancelada', resultado: r.texto })
+        // Un plan a medias ya cambio datos.
+        if (accion === 'confirmar') { avisarDatosCambiaron(); router.refresh() }
+        return
+      }
+      if (accion === 'revisar') {
+        actualizarPlan(planId, { estado: 'cancelada', resultado: 'Va uno por uno: confirma o cancela cada cambio.' })
+        setMensajes(m => [...m, {
+          id: idLocal(), rol: 'milo', texto: r.texto,
+          acciones: (r.acciones || []).map(a => ({ id: a.id, resumen: a.resumen, estado: 'pendiente' as const })),
+        }])
+        return
+      }
+      actualizarPlan(planId, { estado: accion === 'confirmar' ? 'hecha' : 'cancelada', resultado: r.texto })
+      if (accion !== 'confirmar') return
+      avisarDatosCambiaron()
+      router.refresh()
+      if (!r.continuar) return
+      setEnviando(true)
+      try {
+        const seguimiento = await postJson<RespuestaMilo>(`/api/milo/planes/${planId}`, { accion: 'continuar', chatId, usuario })
+        if (seguimiento.reply) setMensajes(m => [...m, mensajeDeMilo(seguimiento)])
+      } catch { /* el plan ya se aplico: que falle la verificacion no es un error del plan */ } finally {
+        setEnviando(false)
+      }
+    } catch (error) {
+      actualizarPlan(planId, { estado: 'fallida', resultado: error instanceof Error ? error.message : 'No se aplicó.' })
+    }
+  }, [actualizarPlan, chatId, router, usuario])
 
   if (pathname === '/login') return null
 
@@ -293,6 +360,12 @@ export function MiloChat() {
                     }`}>
                       {m.texto}
                     </div>
+                    {m.plan && (
+                      <TarjetaPlan plan={m.plan}
+                        onConfirmar={() => resolverPlan(m.plan!.id, 'confirmar')}
+                        onRevisar={() => resolverPlan(m.plan!.id, 'revisar')}
+                        onCancelar={() => resolverPlan(m.plan!.id, 'cancelar')} />
+                    )}
                     {m.acciones?.map(a => (
                       <TarjetaAccion key={a.id} accion={a}
                         onConfirmar={() => resolverAccion(a.id, 'confirmar')}
@@ -304,7 +377,7 @@ export function MiloChat() {
                 {enviando && (
                   <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <Loader2 size={14} className="animate-spin" />
-                    {lento ? 'Despertando a Milo (puede tardar hasta un minuto)…' : 'Milo está pensando…'}
+                    {lento ? 'Milo sigue trabajando (si estaba dormido o arma un plan, puede tardar hasta un minuto)…' : 'Milo está pensando…'}
                   </div>
                 )}
                 <div ref={finRef} />
@@ -359,6 +432,58 @@ function TarjetaAccion({ accion, onConfirmar, onCancelar }: { accion: Accion; on
             className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium text-slate-500 dark:text-slate-400 border-l border-indigo-200 dark:border-indigo-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
             <X size={15} /> Cancelar
           </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TarjetaPlan({ plan, onConfirmar, onRevisar, onCancelar }: { plan: Plan; onConfirmar: () => void; onRevisar: () => void; onCancelar: () => void }) {
+  const terminado = plan.estado === 'hecha' || plan.estado === 'cancelada'
+  const aplicando = plan.estado === 'aplicando'
+  return (
+    <div className="w-[92%] rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 overflow-hidden">
+      <p className="px-3.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+        Plan · {plan.cambios.length} {plan.cambios.length === 1 ? 'cambio' : 'cambios'}
+      </p>
+      <p className="px-3.5 pb-2 text-sm font-semibold text-slate-800 dark:text-slate-100 break-words">{plan.meta}</p>
+      <ol className="px-3.5 pb-3 space-y-1.5 max-h-64 overflow-y-auto">
+        {plan.cambios.map((c, i) => (
+          <li key={i} className="flex gap-2 text-sm text-slate-800 dark:text-slate-100">
+            <span className="shrink-0 w-5 text-right tabular-nums text-slate-400">{i + 1}.</span>
+            <span className="whitespace-pre-wrap break-words min-w-0">{c}</span>
+          </li>
+        ))}
+      </ol>
+      {plan.resultado && (
+        <p className={`mx-3.5 mb-3 px-3 py-2 rounded-lg text-sm whitespace-pre-wrap break-words ${
+          plan.estado === 'hecha'
+            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+            : plan.estado === 'fallida'
+              ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+        }`}>{plan.resultado}</p>
+      )}
+      {!terminado && (
+        <div className="border-t border-indigo-200 dark:border-indigo-900">
+          <button onClick={onConfirmar} disabled={aplicando}
+            className="w-full flex items-center justify-center gap-1.5 py-2.5 text-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 disabled:opacity-60 cursor-pointer">
+            {aplicando
+              ? <><Loader2 size={15} className="animate-spin" /> Aplicando…</>
+              : plan.estado === 'fallida'
+                ? <><RotateCcw size={15} /> Reintentar desde donde se quedó</>
+                : <><Check size={15} /> Confirmar todo</>}
+          </button>
+          <div className="flex border-t border-indigo-200 dark:border-indigo-900">
+            <button onClick={onRevisar} disabled={aplicando}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+              <ListChecks size={15} /> Revisar uno por uno
+            </button>
+            <button onClick={onCancelar} disabled={aplicando}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium text-slate-500 dark:text-slate-400 border-l border-indigo-200 dark:border-indigo-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+              <X size={15} /> Cancelar
+            </button>
+          </div>
         </div>
       )}
     </div>

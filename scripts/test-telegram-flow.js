@@ -20,6 +20,10 @@ process.env.PORT = process.env.TEST_PORT || '34568'
 process.env.TELEGRAM_BOT_TOKEN = 'test:token'
 process.env.TELEGRAM_WEBHOOK_SECRET = 'secreto-de-prueba'
 process.env.TELEGRAM_ALLOWED_CHAT_IDS = '-1001111111111'
+// La iniciativa de Milo (src/iniciativaMilo.js) corre con el mismo disparador
+// del resumen diario y tiene sus propias pruebas (test-iniciativa-milo.js).
+// Aqui se apaga para que el cron de RD2 solo mande el resumen.
+process.env.MILO_INICIATIVA = 'false'
 // Sin DEEPSEEK_API_KEY ni GEMINI_API_KEY: aiRouter queda deshabilitado y el
 // mensaje lo resuelve el parser local, sin salir a la red.
 delete process.env.DEEPSEEK_API_KEY
@@ -95,6 +99,8 @@ function cumpleFeedback(f, where = {}) {
 // condicional de reclamar(): es lo que impide ejecutar dos veces.
 const miloAccionesTabla = []
 let nextAccionId = 1
+const miloPlanesTabla = []
+let nextPlanId = 1
 function cumpleAccion(a, where = {}) {
   return Object.entries(where).every(([k, v]) => {
     if (v && typeof v === 'object' && Array.isArray(v.in)) return v.in.includes(a[k])
@@ -119,6 +125,10 @@ const fakePrisma = {
       return row
     },
     findUnique: async ({ where }) => miloAccionesTabla.find(a => a.id === where.id) || null,
+    findMany: async ({ where = {}, orderBy } = {}) => {
+      const filas = miloAccionesTabla.filter(a => cumpleAccion(a, where))
+      return orderBy?.orden ? [...filas].sort((x, y) => x.orden - y.orden) : filas
+    },
     updateMany: async ({ where, data }) => {
       const filas = miloAccionesTabla.filter(a => cumpleAccion(a, where))
       for (const f of filas) Object.assign(f, data)
@@ -128,6 +138,21 @@ const fakePrisma = {
       const f = miloAccionesTabla.find(a => a.id === where.id)
       Object.assign(f, data)
       return f
+    },
+  },
+  // Planes del agente (src/miloPlanes.js).
+  miloPlan: {
+    create: async ({ data }) => {
+      const row = { id: nextPlanId++, estado: 'pendiente', resultado: null, notas: null, clave: null, continuaciones: 0, origen: 'usuario', createdAt: new Date(), ...data }
+      miloPlanesTabla.push(row)
+      return row
+    },
+    findUnique: async ({ where }) => miloPlanesTabla.find(p => p.id === where.id) || null,
+    update: async ({ where, data }) => Object.assign(miloPlanesTabla.find(p => p.id === where.id), data),
+    updateMany: async ({ where, data }) => {
+      const filas = miloPlanesTabla.filter(p => cumpleAccion(p, where))
+      for (const f of filas) Object.assign(f, data)
+      return { count: filas.length }
     },
   },
   clasificadorEjemplo: {
@@ -1213,6 +1238,71 @@ async function main() {
   await post(callbackUpdate(`ax:${desfasada.accionId}`))
   check('no llamo al dashboard', llamadasDashboard.length === llamadasMA7, llamadasDashboard.length)
   check('explica que cambio', /cambió desde que te lo propuse/.test(editados.at(-1)?.message || ''), editados.at(-1)?.message)
+
+  // --- Planes del agente: un boton para varios cambios (src/miloPlanes.js) ---
+  const miloPlanes = require(path.join(SRC, 'miloPlanes.js'))
+  const CTX_PLAN = { chatId: CHAT_PERMITIDO, userId: null, solicitante: 'Rene' }
+  const txPL = async (descripcion, monto) => fakePrisma.transaccion.create({ data: {
+    descripcion, monto, categoriaId: 7, quincenaId: 1, fecha: new Date(), estatus: 'Pagado', presupuestoId: null, tipo: 'Gasto',
+  } })
+  const planDe = async (meta, txs) => {
+    const ids = []
+    for (const tx of txs) ids.push((await miloAcciones.proponer('transaccion.borrar', { id: tx.id }, CTX_PLAN)).accionId)
+    return miloPlanes.crear({ ...CTX_PLAN, meta, accionIds: ids })
+  }
+
+  console.log('\n=== PL1: "Confirmar todo" aplica el plan completo con UN toque ===')
+  const plA = [await txPL('Duplicado uno', 10), await txPL('Duplicado dos', 20), await txPL('Duplicado tres', 30)]
+  const plan1 = await planDe('Borrar los duplicados', plA)
+  const llamadasPL1 = llamadasDashboard.length
+  check('armar el plan no llama al dashboard', plan1?.total === 3 && llamadasDashboard.length === llamadasPL1, JSON.stringify(plan1))
+  await post(callbackUpdate(`px:${plan1.id}`))
+  const nuevasPL1 = llamadasDashboard.slice(llamadasPL1)
+  check('tres DELETE, en el orden del plan', nuevasPL1.length === 3 && nuevasPL1.every((l, i) => l.metodo === 'DELETE' && l.ruta === `/api/transacciones/${plA[i].id}`), JSON.stringify(nuevasPL1))
+  check('el plan queda ejecutado', miloPlanesTabla.find(p => p.id === plan1.id).estado === 'ejecutado')
+  check('el mensaje enumera lo aplicado y quita los botones', /Plan aplicado: Borrar los duplicados \(3 de 3\)/.test(editados.at(-1)?.message || '') && !editados.at(-1)?.buttons, JSON.stringify(editados.at(-1)))
+  await post(callbackUpdate(`px:${plan1.id}`))
+  check('el segundo toque NO vuelve a ejecutar', llamadasDashboard.length === llamadasPL1 + 3 && /ya se había aplicado/.test(editados.at(-1)?.message || ''), editados.at(-1)?.message)
+
+  console.log('\n=== PL2: si un cambio falla, el plan se detiene y el mismo boton reintenta ===')
+  const plB = [await txPL('Falla uno', 11), await txPL('Falla dos', 22)]
+  const plan2 = await planDe('Borrar dos', plB)
+  const llamadasPL2 = llamadasDashboard.length
+  dashboardFalla = 'El dashboard no contestó en 90 s.'
+  await post(callbackUpdate(`px:${plan2.id}`))
+  // El doble del dashboard anota el intento antes de fallar: un solo intento
+  // significa que el segundo cambio ni se intento.
+  check('queda parcial y el segundo cambio ni se intenta', miloPlanesTabla.find(p => p.id === plan2.id).estado === 'parcial' && llamadasDashboard.length === llamadasPL2 + 1 && miloAccionesTabla.filter(a => a.planId === plan2.id).map(a => a.estado).join(',') === 'fallida,pendiente', miloAccionesTabla.filter(a => a.planId === plan2.id).map(a => a.estado).join(','))
+  check('dice donde se detuvo y deja el boton para reintentar', /Apliqué 0 de 2/.test(editados.at(-1)?.message || '') && editados.at(-1)?.buttons?.[0]?.[0]?.callback_data === `px:${plan2.id}`, JSON.stringify(editados.at(-1)))
+  dashboardFalla = null
+  await post(callbackUpdate(`px:${plan2.id}`))
+  check('el reintento lo termina (los dos cambios, una vez cada uno)', miloPlanesTabla.find(p => p.id === plan2.id).estado === 'ejecutado' && llamadasDashboard.length === llamadasPL2 + 3 && miloAccionesTabla.filter(a => a.planId === plan2.id).every(a => a.estado === 'ejecutada'), llamadasDashboard.length - llamadasPL2)
+
+  console.log('\n=== PL3: "Revisar uno por uno" y "Cancelar" ===')
+  const plC = [await txPL('Revisar uno', 12), await txPL('Revisar dos', 24)]
+  const plan3 = await planDe('Borrar con calma', plC)
+  const enviadosPL3 = enviados.length
+  const llamadasPL3 = llamadasDashboard.length
+  await post(callbackUpdate(`pr:${plan3.id}`))
+  const sueltos = enviados.slice(enviadosPL3)
+  check('cada cambio llega en su mensaje con Confirmar/Cancelar', sueltos.length === 2 && sueltos.every(m => /^ax:\d+$/.test(m.buttons?.[0]?.[0]?.callback_data || '')) && /Revisar uno/.test(sueltos[0].message), JSON.stringify(sueltos))
+  check('revisar no aplica nada', llamadasDashboard.length === llamadasPL3)
+  await post(callbackUpdate(`px:${plan3.id}`))
+  check('el plan ya no se confirma en bloque', llamadasDashboard.length === llamadasPL3 && /se separó/.test(editados.at(-1)?.message || ''), editados.at(-1)?.message)
+
+  const plan4 = await planDe('Borrar y arrepentirse', [await txPL('Arrepentido uno', 13), await txPL('Arrepentido dos', 26)])
+  await post(callbackUpdate(`pz:${plan4.id}`))
+  check('cancelar no cambia nada', miloPlanesTabla.find(p => p.id === plan4.id).estado === 'cancelado' && /Cancelado\. No cambié nada/.test(editados.at(-1)?.message || '') && llamadasDashboard.length === llamadasPL3, editados.at(-1)?.message)
+  await post(callbackUpdate(`px:${plan4.id}`))
+  check('el Confirmar posterior no ejecuta', llamadasDashboard.length === llamadasPL3)
+
+  console.log('\n=== PL4: un plan de otro chat no se ejecuta desde este ===')
+  const ajenaPL = await miloAcciones.proponer('transaccion.borrar', { id: plC[0].id }, { chatId: '-1002222222222' })
+  const ajenaPL2 = await miloAcciones.proponer('transaccion.borrar', { id: plC[1].id }, { chatId: '-1002222222222' })
+  const planAjeno = await miloPlanes.crear({ chatId: '-1002222222222', meta: 'Ajeno', accionIds: [ajenaPL.accionId, ajenaPL2.accionId] })
+  await post(callbackUpdate(`px:${planAjeno.id}`))
+  check('no llamo al dashboard y sigue pendiente en su chat', llamadasDashboard.length === llamadasPL3 && miloPlanesTabla.find(p => p.id === planAjeno.id).estado === 'pendiente')
+  check('dice que no existe, sin mostrar el plan ajeno', /no existe/.test(editados.at(-1)?.message || '') && !/Ajeno/.test(editados.at(-1)?.message || ''), editados.at(-1)?.message)
 
   // --- Resumen diario (src/resumenDiario.js) ---
   console.log('\n=== RD1: POST /cron/resumen-diario exige el token del cron ===')

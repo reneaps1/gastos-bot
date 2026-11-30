@@ -67,6 +67,7 @@ const { lineasPara } = require('./sugerenciaLinea')
 const financeAgent = require('./financeAgent')
 const miloAcciones = require('./miloAcciones')
 const miloPlanes = require('./miloPlanes')
+const iniciativaMilo = require('./iniciativaMilo')
 const agenteWeb = require('./agenteWeb')
 const claude = require('./claude')
 const { clasificarMensaje } = require('./telegramRouting')
@@ -1860,6 +1861,24 @@ agenteWeb.montar(app, {
   memoriaMilo,
 })
 
+// Milo por iniciativa propia: arma el plan con el agente y lo manda al chat
+// del resumen. Sin autor: lo confirma cualquiera de ese chat (ya esta en la
+// lista blanca). Sin registrarGasto: no hay mensaje del usuario que registrar.
+function revisarIniciativa() {
+  const chatId = resumenDiario.chatDestino()
+  return iniciativaMilo.revisar({
+    chatId,
+    responder: (pregunta, { clave, meta }) => financeAgent.answer(pregunta, {
+      senderName: 'la familia',
+      chatId,
+      canal: 'telegram',
+      acciones: { chatId, userId: null, solicitante: 'Milo' },
+      iniciativa: { clave, meta },
+    }),
+    enviar: (chat, resultado) => enviarRespuestaDelAgente(chat, resultado),
+  })
+}
+
 app.post('/cron/resumen-diario', async (req, res) => {
   if (!resumenDiario.autorizado(req.get('X-Cron-Token'))) {
     console.warn('RESUMEN_DIARIO_RECHAZADO: X-Cron-Token ausente o incorrecto')
@@ -1867,6 +1886,10 @@ app.post('/cron/resumen-diario', async (req, res) => {
   }
   try {
     const r = await resumenDiario.enviar({ dry: req.query.dry === '1', forzar: req.query.forzar === '1' })
+    // Con el mismo disparador, Milo revisa si tiene algo que proponer por su
+    // cuenta (src/iniciativaMilo.js). Despues de contestar: el agente puede
+    // tardar mas de lo que el workflow espera, y su candado evita repetir.
+    if (req.query.dry !== '1') revisarIniciativa().catch(error => console.error('MILO_INICIATIVA_ERROR:', error.message))
     return res.status(r.ok ? 200 : 500).json(r)
   } catch (error) {
     console.error('RESUMEN_DIARIO_ERROR:', error)

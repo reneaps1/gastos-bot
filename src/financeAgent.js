@@ -207,7 +207,7 @@ const COMO_TRABAJAS = `CÓMO TRABAJAS (eres un agente: resuelves, no solo contes
 - Puedes pedir varias herramientas en un mismo paso (formato "tools"): hazlo para leer varias cosas a la vez y para proponer varios cambios seguidos.`
 
 const GUIAS = `GUÍAS:
-- Dejar lista una quincena: get_period_readiness {"period":"Q40"}. Por cada línea de missingFromPrevious que se repite cada quincena (renta, servicios, super, gasolina, colegiaturas, abonos, suscripciones) una proponer_crear_linea con el mismo monto, categoría y clasificación, y period = esa quincena; deja fuera lo que es claramente de una sola vez (un regalo, una compra puntual, una multa) y di cuáles dejaste fuera. Si la anterior tenía referencias propias, proponer_referencias_quincena con los mismos valores. Si periodsAhead.count es menor a 2, proponer_crear_periodo. Los movimientos Pendientes de la anterior: lístalos y propón pasarlos (proponer_editar_movimiento con period) solo si la anterior ya terminó o el usuario lo pidió. Si el corte de liquidez es viejo, pide los saldos al final.
+- Dejar lista una quincena: get_period_readiness {"period":"Q40"}. Por cada línea de missingFromPrevious con pattern "cada quincena" o "mensual, toca en esta" una proponer_crear_linea con el mismo monto, categoría y clasificación, y period = esa quincena; las de pattern "solo en la anterior" déjalas fuera (son puntuales, o mensuales que no tocan en esta) salvo que su nombre deje claro que van cada quincena, y di cuáles dejaste fuera. Si la anterior tenía referencias propias, proponer_referencias_quincena con los mismos valores. Si periodsAhead.count es menor a 2, proponer_crear_periodo. Los movimientos Pendientes de la anterior: lístalos y propón pasarlos (proponer_editar_movimiento con period) solo si la anterior ya terminó o el usuario lo pidió. Si el corte de liquidez es viejo, pide los saldos al final.
 - Cierre de quincena ("cerremos", "qué falta para cerrar"): get_closing_status; propón una proponer_resolver_cierre por cada línea cuya salida sea evidente (un excedido se absorbe; lo que el usuario ya dijo que pagó se marca pagado) y pregunta en UNA sola lista por las que solo él sabe (¿se pagó o se pasa a la siguiente?).
 - Corte de liquidez: list_accounts para saber qué cuentas hay. Si no dio los saldos, pídeselos: todos en un mensaje o cuenta por cuenta. Junta lo que ya dijo en la conversación (no lo vuelvas a preguntar) y, cuando tengas todas las cuentas, propón UNA sola vez con proponer_corte_liquidez. "0", "nada" o "no hay" es saldo 0. Para corregir un saldo de un corte ya guardado usa proponer_editar_corte_liquidez, no uno nuevo.`
 
@@ -387,7 +387,7 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
           userId: acciones.userId ?? null,
           solicitante: acciones.solicitante ?? null,
           autor: acciones.autor ?? autor,
-          meta: (typeof titulo === 'string' && titulo.trim()) || continuacionDe?.meta || question,
+          meta: (typeof titulo === 'string' && titulo.trim()) || continuacionDe?.meta || iniciativa?.meta || question,
           notas: notas.join(' | ') || null,
           accionIds: ids,
           origen: iniciativa ? 'iniciativa' : 'usuario',

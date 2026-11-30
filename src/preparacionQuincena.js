@@ -88,20 +88,55 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
   const tiene = new Set(lineas.map(claveDeLinea))
   const series = new Set(lineas.map(l => l.recurrenciaGrupoId).filter(Boolean))
 
-  // ---- Lo que viene de la quincena anterior ---------------------------------
+  // ---- Lo que viene de las quincenas anteriores -------------------------------
+  //
+  // No basta con comparar contra la anterior: lo MENSUAL va una quincena si y
+  // otra no. La renta de la primera quincena no "falta" en la segunda, y la
+  // colegiatura que se pago hace dos quincenas si toca en esta. Por eso se
+  // miran dos quincenas hacia atras y cada candidata lleva su `pattern`:
+  //   'cada quincena'        estuvo en las dos anteriores
+  //   'mensual, toca en esta' estuvo hace dos quincenas y no en la anterior
+  //   'solo en la anterior'  puntual, o mensual que no toca en esta
+  //   null                   no hay historial de hace dos quincenas
   let faltanDeLaAnterior = []
   let porPagarAnterior = []
   let movimientosPendientes = []
+  let dosAtras = null
+  let hayHistorial = false
   if (anterior) {
+    dosAtras = await prisma.quincena.findFirst({ where: { fechaInicio: { lt: anterior.fechaInicio } }, orderBy: { fechaInicio: 'desc' } })
     const previas = (await finanzas.cargarLineasDeQuincena(prisma, anterior.id)).filter(finanzas.cuentaParaAgregados)
-    faltanDeLaAnterior = previas
-      .filter(l => !tiene.has(claveDeLinea(l)) && !(l.recurrenciaGrupoId && series.has(l.recurrenciaGrupoId)))
-      .map(l => ({
-        ...describirLinea(l),
-        spentInPrevious: r2(l.real),
-        frequency: l.frecuencia || null,
-        dueDay: l.diaCobro ?? null,
-      }))
+    const antiguas = dosAtras
+      ? (await finanzas.cargarLineasDeQuincena(prisma, dosAtras.id)).filter(finanzas.cuentaParaAgregados)
+      : []
+    // Una quincena de hace dos SIN lineas no es historial (presupuesto recien
+    // empezado): no se concluye que todo lo de la anterior fue puntual.
+    hayHistorial = antiguas.length > 0
+    const enAnterior = new Set(previas.map(claveDeLinea))
+    const enDosAtras = new Set(antiguas.map(claveDeLinea))
+    const yaEsta = l => tiene.has(claveDeLinea(l)) || (l.recurrenciaGrupoId && series.has(l.recurrenciaGrupoId))
+    const esMensual = l => String(l.frecuencia || '').toUpperCase() === 'MENSUAL'
+    const candidata = (l, origen, pattern) => ({
+      ...describirLinea(l),
+      from: origen.codigo,
+      pattern,
+      spentThen: r2(l.real),
+      frequency: l.frecuencia || null,
+      dueDay: l.diaCobro ?? null,
+    })
+
+    faltanDeLaAnterior = [
+      // De la anterior. Una serie MENSUAL que estuvo en la anterior no toca en
+      // esta: no se ofrece.
+      ...previas
+        .filter(l => !yaEsta(l) && !(l.recurrenciaGrupoId && esMensual(l)))
+        .map(l => candidata(l, anterior, !hayHistorial ? null : enDosAtras.has(claveDeLinea(l)) ? 'cada quincena' : 'solo en la anterior')),
+      // De hace dos quincenas, lo que NO estuvo en la anterior: el patron de
+      // una linea mensual que toca en esta.
+      ...antiguas
+        .filter(l => !yaEsta(l) && !enAnterior.has(claveDeLinea(l)))
+        .map(l => candidata(l, dosAtras, 'mensual, toca en esta')),
+    ]
     porPagarAnterior = previas
       .filter(l => finanzas.tipoDeLinea(l) === 'Gasto' && finanzas.porPagarDeLinea(l) > 0.005)
       .map(l => ({ lineId: l.id, name: l.descripcion, category: l.categoria?.nombre || null, toPay: r2(finanzas.porPagarDeLinea(l)), budget: r2(l.montoEfectivo), spent: r2(l.real) }))
@@ -135,7 +170,9 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
   // ---- Lista de lo que falta, en palabras ------------------------------------
   const falta = []
   if (!lineas.length) falta.push('No tiene ninguna línea de presupuesto.')
-  if (faltanDeLaAnterior.length) falta.push(`${faltanDeLaAnterior.length} línea(s) de ${anterior.codigo} no están en ${q.codigo}.`)
+  // Lo puntual de la anterior no cuenta como faltante: no hay por que repetirlo.
+  const porRepetir = faltanDeLaAnterior.filter(l => l.pattern !== 'solo en la anterior')
+  if (porRepetir.length) falta.push(`${porRepetir.length} línea(s) que se repiten (de ${[...new Set(porRepetir.map(l => l.from))].join(' y ')}) no están en ${q.codigo}.`)
   if (faltaReferencia) falta.push(`${anterior.codigo} tenía ingreso de referencia o límite de gasto propios y ${q.codigo} no.`)
   if (movimientosPendientes.length) falta.push(`${movimientosPendientes.length} movimiento(s) de ${anterior.codigo} siguen Pendientes de pago.`)
   if (anteriorTermino && porPagarAnterior.length && !anterior.fechaCierre) falta.push(`${anterior.codigo} ya terminó y tiene ${porPagarAnterior.length} línea(s) por resolver (cierre).`)
@@ -158,6 +195,9 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
     },
     previous: anterior ? { code: anterior.codigo, start: iso(anterior.fechaInicio), end: iso(anterior.fechaFin), ended: anteriorTermino, closed: Boolean(anterior.fechaCierre) } : null,
     ready: falta.length === 0,
+    // Lo que se arregla con un plan (lineas y referencias); un corte viejo o
+    // pocos periodos no cuentan aqui. Lo usa la iniciativa para decidir si habla.
+    needsSetup: !lineas.length || porRepetir.length > 0 || faltaReferencia,
     missing: falta,
     budget: {
       lines: lineas.length,
@@ -166,8 +206,10 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
       current: lineas.slice(0, MAX_LISTA).map(describirLinea),
       truncated: lineas.length > MAX_LISTA,
     },
+    comparedWith: [anterior?.codigo, hayHistorial ? dosAtras?.codigo : null].filter(Boolean),
     missingFromPrevious: faltanDeLaAnterior.slice(0, MAX_LISTA),
-    missingFromPreviousTotal: r2(faltanDeLaAnterior.filter(l => l.type === 'Gasto').reduce((s, l) => s + l.amount, 0)),
+    // Solo lo que se repite (sin lo puntual de la anterior), solo Gasto.
+    missingFromPreviousTotal: r2(porRepetir.filter(l => l.type === 'Gasto').reduce((s, l) => s + l.amount, 0)),
     previousUnpaid: {
       lines: porPagarAnterior.slice(0, MAX_LISTA),
       total: r2(porPagarAnterior.reduce((s, l) => s + l.toPay, 0)),
@@ -184,7 +226,7 @@ async function diagnostico(prisma, q, anterior, { hoy = fechaMexico() } = {}) {
       suggestedNext: sugerirSiguientePeriodo(adelante.ultimo),
     },
     howTo: [
-      'Líneas que faltan: una proponer_crear_linea por cada una de missingFromPrevious que tenga sentido repetir, con period, description, amount, category y classification iguales (recurrent solo si era recurrente).',
+      'Líneas que faltan: una proponer_crear_linea por cada una de missingFromPrevious con pattern "cada quincena" o "mensual, toca en esta", con period, description, amount, category y classification iguales (sin recurrent: es solo para esta quincena). Las de pattern "solo en la anterior" son puntuales o mensuales que no tocan: NO las propongas salvo que su nombre deje claro que van cada quincena, y di cuáles dejaste fuera. Con pattern null (sin historial) usa tu criterio por el nombre.',
       'Referencias: proponer_referencias_quincena con los valores de la anterior, si la anterior tenía propios.',
       'Periodos: si periodsAhead.count es menor a 2, proponer_crear_periodo (sin argumentos usa suggestedNext).',
       'Corte de liquidez viejo: no se propone solo; pide los saldos al final de tu respuesta.',
