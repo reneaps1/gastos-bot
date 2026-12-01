@@ -799,6 +799,10 @@ async function proponer(tipo, args, ctx = {}) {
   }
 }
 
+// Lo que se le dice al usuario cuando el dashboard (plan free) esta dormido:
+// el bot no puede despertarlo, un navegador si (ver src/dashboardApi.js).
+const TEXTO_DORMIDO = 'El dashboard está dormido y todavía no apliqué nada. Toca "Despertar el dashboard" y regresa: en cuanto despierte lo aplico solo (tarda cerca de un minuto).'
+
 function botonesDeAccion(accionId) {
   return [[
     { text: '✅ Confirmar', callback_data: `${PREFIJO_CONFIRMAR}:${accionId}` },
@@ -901,6 +905,16 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
   // Antes de reclamar: despues la fila ya dice 'ejecutando'.
   const reintento = fila.estado === 'fallida'
 
+  // Si el dashboard esta dormido no se intenta nada: la propuesta se queda
+  // como esta (pendiente y vigente) y quien llama ofrece despertarlo. Asi una
+  // accion de varios pasos nunca queda a medias por esto. Solo se revisa una
+  // propuesta que SI se podria aplicar; las demas dan su propio motivo abajo.
+  const aplicable = ['pendiente', 'fallida'].includes(fila.estado) && fila.expiraEn > new Date()
+  if (aplicable && typeof dashboardApi.estaDespierto === 'function' && !(await dashboardApi.estaDespierto())) {
+    console.error(`MILO_DASHBOARD_DORMIDO: accion=${id} tipo=${fila.tipo}: no se intento`)
+    return { ok: false, texto: `😴 ${TEXTO_DORMIDO}`, reintentable: true, dormido: true }
+  }
+
   if (!(await reclamar(fila, chatId))) {
     return { ok: false, texto: await porQueNoSePuede(id, chatId) }
   }
@@ -923,6 +937,8 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
       where: { id },
       data: { estado: 'fallida', resultado: { error: error.message } },
     })
+    // Se durmio a media accion (raro: se reviso justo antes).
+    if (error.dormido) return { ok: false, texto: `😴 ${TEXTO_DORMIDO}`, reintentable: true, dormido: true }
     return { ok: false, texto: `❌ No se aplicó: ${error.message}`, reintentable: true }
   }
 
@@ -969,6 +985,7 @@ module.exports = {
   esAdministrador,
   resumenDe,
   botonesDeAccion,
+  TEXTO_DORMIDO,
   ACCIONES_CALLBACK,
   PREFIJO_CONFIRMAR,
   PREFIJO_CANCELAR,

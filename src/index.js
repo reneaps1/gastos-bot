@@ -67,6 +67,7 @@ const { lineasPara } = require('./sugerenciaLinea')
 const financeAgent = require('./financeAgent')
 const miloAcciones = require('./miloAcciones')
 const miloPlanes = require('./miloPlanes')
+const dashboardApi = require('./dashboardApi')
 const iniciativaMilo = require('./iniciativaMilo')
 const agenteWeb = require('./agenteWeb')
 const claude = require('./claude')
@@ -1084,8 +1085,13 @@ async function handleAccionCallback(callback, accion, accionId) {
     return
   }
 
-  // El dashboard puede tardar en despertar: que se vea que algo esta pasando
-  // y que el boton ya no se puede volver a tocar.
+  await aplicarAccion(callback, accionId, { user, quien, encabezado })
+}
+
+// Confirma una accion suelta y deja el resultado en su mensaje. `trasDespertar`
+// = es el reintento automatico despues de esperar al dashboard.
+async function aplicarAccion(callback, accionId, { user, quien, encabezado, trasDespertar = false }) {
+  // Que se vea que algo esta pasando y que el boton ya no se puede volver a tocar.
   await telegram.editMessageText(callback.chatId, callback.messageId, `${encabezado}⏳ Aplicando…`, { plain: true })
   const r = await miloAcciones.confirmar({
     accionId,
@@ -1095,6 +1101,19 @@ async function handleAccionCallback(callback, accion, accionId) {
     canal: 'telegram',
     quien,
   })
+  const botones = miloAcciones.botonesDeAccion(accionId)
+
+  if (r.dormido) {
+    await avisarDashboardDormido(callback, {
+      clave: `accion:${accionId}`,
+      texto: `${encabezado}${r.texto}`,
+      botones,
+      trasDespertar,
+      reintentar: () => aplicarAccion(callback, accionId, { user, quien, encabezado, trasDespertar: true }),
+    })
+    return
+  }
+
   // El resultado queda en la memoria de la platica: "¿ya quedo?" o "ahora
   // cambia el monto" se entienden sin volver a buscar.
   memoriaMilo.guardarTurno(callback.chatId, `(tocó ${r.ok ? 'Confirmar' : 'Confirmar, sin éxito'} en la propuesta #${accionId})`, r.texto, Date.now(), { autor: callback.telegramUserId })
@@ -1102,9 +1121,64 @@ async function handleAccionCallback(callback, accion, accionId) {
     callback.chatId,
     callback.messageId,
     `${encabezado}${r.texto}`,
-    // Si fallo (dashboard dormido, rechazo), el mismo boton sirve para reintentar.
-    { plain: true, ...(r.reintentable ? { buttons: miloAcciones.botonesDeAccion(accionId) } : {}) },
+    // Si fallo (rechazo del dashboard), el mismo boton sirve para reintentar.
+    { plain: true, ...(r.reintentable ? { buttons: botones } : {}) },
   )
+}
+
+// ---- El dashboard dormido ---------------------------------------------------------
+//
+// El dashboard (plan free de Render) se duerme a los 15 minutos, y dormido le
+// contesta 429 al bot SIN despertar; un navegador si lo despierta (la
+// evidencia esta en src/dashboardApi.js). El 2026-11-30 eso hizo fallar
+// "Iniciar Q40" con un "HTTP 429" que no decia nada.
+//
+// Lo que se hace: el mensaje dice que esta dormido y trae un boton `url` que
+// lo abre en el navegador del usuario. Mientras, el bot sondea hasta 3 minutos
+// y, en cuanto despierta, aplica solo lo que el usuario YA confirmo. No aplica
+// nada que no se haya confirmado, y el UPDATE condicional de la accion (o del
+// plan) sigue garantizando una sola ejecucion aunque ademas toquen Confirmar.
+const esperandoDashboard = new Set()
+const pausa = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function botonesConDespertar(botones) {
+  const url = dashboardApi.urlParaDespertar()
+  return url ? [[{ text: '☀️ Despertar el dashboard', url }], ...botones] : botones
+}
+
+async function avisarDashboardDormido(callback, { clave, texto, botones, trasDespertar, reintentar }) {
+  const conBoton = { plain: true, buttons: botonesConDespertar(botones) }
+  if (trasDespertar) {
+    // Ya se espero una vez y se volvio a dormir: no se entra en un ciclo.
+    await telegram.editMessageText(callback.chatId, callback.messageId, `${texto}\n\nSe volvió a dormir. Ábrelo con el botón y toca Confirmar.`, conBoton)
+    return
+  }
+  await telegram.editMessageText(callback.chatId, callback.messageId, texto, conBoton)
+  // Un segundo toque mientras se espera no lanza otra espera.
+  if (esperandoDashboard.has(clave)) return
+  esperandoDashboard.add(clave)
+  const limite = Date.now() + (Number(process.env.MILO_DESPERTAR_MS) || 180000)
+  const cada = Number(process.env.MILO_DESPERTAR_CADA_MS) || 5000
+  // No se espera aqui: el webhook ya contesto y el usuario puede seguir escribiendo.
+  ;(async () => {
+    try {
+      while (Date.now() < limite) {
+        await pausa(cada)
+        if (await dashboardApi.estaDespierto()) {
+          console.log(`MILO_DASHBOARD_DESPERTO: ${clave}; se aplica lo confirmado`)
+          esperandoDashboard.delete(clave)
+          await reintentar()
+          return
+        }
+      }
+      console.error(`MILO_DASHBOARD_SIGUE_DORMIDO: ${clave}; se dejo de esperar`)
+      await telegram.editMessageText(callback.chatId, callback.messageId, `${texto}\n\nSigue dormido y dejé de esperar. Ábrelo con el botón y toca Confirmar.`, conBoton)
+    } catch (error) {
+      console.error(`MILO_DESPERTAR_ERROR: ${clave}: ${error.message}`)
+    } finally {
+      esperandoDashboard.delete(clave)
+    }
+  })()
 }
 
 // px:<id> confirma TODO el plan, pr:<id> lo separa para revisar cambio por
@@ -1139,8 +1213,12 @@ async function handlePlanCallback(callback, accion, planId) {
     return
   }
 
-  // Confirmar todo. Son varias llamadas al dashboard (que puede estar
-  // despertando): el mensaje va diciendo por cual va.
+  await aplicarPlan(callback, planId, { user, quien, plan, encabezado })
+}
+
+// Confirma un plan completo y deja el resultado en su mensaje. Son varias
+// llamadas al dashboard: el mensaje va diciendo por cual va.
+async function aplicarPlan(callback, planId, { user, quien, plan, encabezado, trasDespertar = false }) {
   const titulo = plan ? `Plan: ${plan.meta}` : 'Plan'
   await telegram.editMessageText(callback.chatId, callback.messageId, `${titulo}\n\n⏳ Aplicando…`, { plain: true })
   let ultimoAviso = 0
@@ -1158,6 +1236,19 @@ async function handlePlanCallback(callback, accion, planId) {
       await telegram.editMessageText(callback.chatId, callback.messageId, `${titulo}\n\n⏳ Aplicando ${hechas} de ${total}…`, { plain: true })
     },
   })
+
+  if (r.dormido) {
+    await avisarDashboardDormido(callback, {
+      clave: `plan:${planId}`,
+      // Si no se aplico nada, el plan sigue a la vista; a medias, lo que ya quedo.
+      texto: r.parcial ? r.texto : `${encabezado}${r.texto}`,
+      botones: miloPlanes.botonesDePlan(planId),
+      trasDespertar,
+      reintentar: () => aplicarPlan(callback, planId, { user, quien, plan, encabezado, trasDespertar: true }),
+    })
+    return
+  }
+
   memoriaMilo.guardarTurno(callback.chatId, `(tocó Confirmar todo en el plan #${planId})`, r.texto, Date.now(), { autor: callback.telegramUserId })
   await telegram.editMessageText(
     callback.chatId,
@@ -1986,7 +2077,9 @@ app.listen(PORT, async () => {
   // el arranque: el dashboard del plan free puede tardar en despertar.
   const { verificarEnlace } = require('./dashboardApi')
   if (typeof verificarEnlace === 'function') verificarEnlace().then(r => {
-    const log = r.ok ? console.log : console.error
+    // 'dormido' no es una falla: el plan free duerme al dashboard y el bot no
+    // puede despertarlo. Las confirmaciones lo manejan (boton Despertar).
+    const log = r.ok || r.estado === 'dormido' ? console.log : console.error
     log(`DASHBOARD_ENLACE: ${r.estado} host=${r.host}${r.detalle ? ` (${r.detalle})` : ''}`)
   }).catch(() => {})
 })
