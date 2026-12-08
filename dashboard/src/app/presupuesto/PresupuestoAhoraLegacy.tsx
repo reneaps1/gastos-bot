@@ -1593,6 +1593,17 @@ export default function PresupuestoPage() {
               fetchPresupuestos(); fetchPresupuestosTabla()
             }}
             onCancelado={() => { setDetalleP(null); fetchPresupuestos(); fetchPresupuestosTabla() }}
+            onTransaccionesCambiaron={async () => {
+              fetchPresupuestos(); fetchPresupuestosTabla()
+              // El detalle muestra el Real de la linea: se vuelve a pedir para
+              // que no quede el de antes de editar el movimiento.
+              const id = detalleP.id
+              try {
+                const lista: Presupuesto[] = await (await fetch(`/api/presupuestos?quincenaId=${detalleP.quincenaId}`)).json()
+                const fresca = lista.find(x => x.id === id)
+                if (fresca) setDetalleP(p => (p && p.id === id ? fresca : p))
+              } catch { /* la tabla ya se recargo; el detalle avisa el descuadre */ }
+            }}
           />
         )}
       </FormModal>
@@ -2008,11 +2019,15 @@ function PresupuestoTabla({
   const [tablaExpandida, setTablaExpandida] = useState(false)
   useEffect(() => {
     if (!tablaExpandida) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTablaExpandida(false) }
+    const onKey = (e: KeyboardEvent) => { 
+      // Con una ventana encima (detalle, edicion), Esc cierra esa ventana, no la tabla.
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"][data-state="open"]')) setTablaExpandida(false)
+    }
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    window.addEventListener('keydown', onKey)
-    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prevOverflow }
+    // En captura: corre antes de que la ventana de encima procese el Esc y se cierre.
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('keydown', onKey, true); document.body.style.overflow = prevOverflow }
   }, [tablaExpandida])
   const { visible: colVisible, toggle: toggleCol } = useColumnVisibility('milo:columns:presupuesto-tabla', PRESUPUESTO_TABLA_COLUMNS_DEFAULT)
   // Descripción + las columnas opcionales del grupo inicial (Quincena,
@@ -2312,7 +2327,7 @@ function PresupuestoTabla({
       )}
 
       <div className={tablaExpandida
-        ? 'fixed inset-0 z-50 flex flex-col bg-white dark:bg-slate-800 overflow-hidden'
+        ? 'fixed inset-0 z-40 flex flex-col bg-white dark:bg-slate-800 overflow-hidden'
         : 'bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden'}
         role={tablaExpandida ? 'dialog' : undefined} aria-modal={tablaExpandida || undefined} aria-label={tablaExpandida ? 'Tabla de presupuesto expandida' : undefined}>
         {tablaExpandida && (
