@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import Link from 'next/link'
-import { Plus, Pencil, Trash2, Copy, Repeat, ChevronDown, ChevronRight, CalendarClock, AlertTriangle, Loader2, Download, Search, X, LayoutGrid, Table2, Sparkles, SlidersHorizontal, Droplets, TrendingUp, ArrowRight, ArrowRightLeft } from 'lucide-react'
+import { Plus, Pencil, Trash2, Copy, Repeat, ChevronDown, ChevronRight, CalendarClock, AlertTriangle, Loader2, Download, Search, X, LayoutGrid, Table2, Maximize2, Minimize2, Sparkles, SlidersHorizontal, Droplets, TrendingUp, ArrowRight, ArrowRightLeft } from 'lucide-react'
 import { ReporteButton } from '@/components/ReporteButton'
 import { formatMXN, formatDateStr, formatDate } from '@/lib/utils'
 import { computeQuincenasTarget } from '@/lib/recurrencia'
@@ -1593,6 +1593,17 @@ export default function PresupuestoPage() {
               fetchPresupuestos(); fetchPresupuestosTabla()
             }}
             onCancelado={() => { setDetalleP(null); fetchPresupuestos(); fetchPresupuestosTabla() }}
+            onTransaccionesCambiaron={async () => {
+              fetchPresupuestos(); fetchPresupuestosTabla()
+              // El detalle muestra el Real de la linea: se vuelve a pedir para
+              // que no quede el de antes de editar el movimiento.
+              const id = detalleP.id
+              try {
+                const lista: Presupuesto[] = await (await fetch(`/api/presupuestos?quincenaId=${detalleP.quincenaId}`)).json()
+                const fresca = lista.find(x => x.id === id)
+                if (fresca) setDetalleP(p => (p && p.id === id ? fresca : p))
+              } catch { /* la tabla ya se recargo; el detalle avisa el descuadre */ }
+            }}
           />
         )}
       </FormModal>
@@ -2003,6 +2014,21 @@ function PresupuestoTabla({
 }: PresupuestoTablaProps) {
   const busquedaTablaInputRef = useRef<HTMLInputElement>(null)
   useSearchShortcut(busquedaTablaInputRef)
+  // Modo expandido: la tabla ocupa toda la pantalla, sin KPIs ni paneles
+  // alrededor, para revisar muchas partidas a la vez. Esc lo cierra.
+  const [tablaExpandida, setTablaExpandida] = useState(false)
+  useEffect(() => {
+    if (!tablaExpandida) return
+    const onKey = (e: KeyboardEvent) => { 
+      // Con una ventana encima (detalle, edicion), Esc cierra esa ventana, no la tabla.
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"][data-state="open"]')) setTablaExpandida(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    // En captura: corre antes de que la ventana de encima procese el Esc y se cierre.
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('keydown', onKey, true); document.body.style.overflow = prevOverflow }
+  }, [tablaExpandida])
   const { visible: colVisible, toggle: toggleCol } = useColumnVisibility('milo:columns:presupuesto-tabla', PRESUPUESTO_TABLA_COLUMNS_DEFAULT)
   // Descripción + las columnas opcionales del grupo inicial (Quincena,
   // Categoría, Clasificación) van antes de Presupuestado; Recurrente/Vence +
@@ -2259,6 +2285,10 @@ function PresupuestoTabla({
             Ver canceladas
           </label>
           <ColumnsMenu columns={PRESUPUESTO_TABLA_COLUMNS} visible={colVisible} onToggle={toggleCol} />
+          <button type="button" onClick={() => setTablaExpandida(true)} title="Ver la tabla en pantalla completa"
+            className="hidden md:inline-flex items-center gap-1.5 text-sm font-medium px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition-colors">
+            <Maximize2 className="w-4 h-4" /> Expandir tabla
+          </button>
         </div>
         <p className="text-xs text-slate-400 dark:text-slate-500">
           {filasTabla.length} de {presupuestosTabla.length} partidas
@@ -2296,7 +2326,26 @@ function PresupuestoTabla({
         />
       )}
 
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+      <div className={tablaExpandida
+        ? 'fixed inset-0 z-40 flex flex-col bg-white dark:bg-slate-800 overflow-hidden'
+        : 'bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden'}
+        role={tablaExpandida ? 'dialog' : undefined} aria-modal={tablaExpandida || undefined} aria-label={tablaExpandida ? 'Tabla de presupuesto expandida' : undefined}>
+        {tablaExpandida && (
+          <div className="flex items-center gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+            <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">Presupuesto</span>
+            <span className="text-xs text-slate-400 dark:text-slate-500">{filasTabla.length} de {presupuestosTabla.length} partidas</span>
+            <div className="relative ml-auto w-64">
+              <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input type="search" value={busquedaTabla} onChange={e => setBusquedaTabla(e.target.value)} placeholder="Buscar..."
+                className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200" />
+            </div>
+            <ColumnsMenu columns={PRESUPUESTO_TABLA_COLUMNS} visible={colVisible} onToggle={toggleCol} />
+            <button type="button" onClick={() => setTablaExpandida(false)} title="Salir de pantalla completa (Esc)"
+              className="inline-flex items-center gap-1.5 text-sm font-medium px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer">
+              <Minimize2 className="w-4 h-4" /> Contraer
+            </button>
+          </div>
+        )}
         {tablaLoading ? (
           <div className="py-20 flex justify-center items-center text-slate-400 dark:text-slate-500 text-sm">Cargando...</div>
         ) : presupuestosTabla.length === 0 ? (
@@ -2420,7 +2469,7 @@ function PresupuestoTabla({
             )}
             {/* Scroll propio para que thead y tfoot queden fijos (sticky no
                 funciona contra la pagina dentro de un overflow-x-auto). */}
-            <div className="hidden overflow-auto max-h-[calc(100vh-10rem)] md:block">
+            <div className={`hidden overflow-auto md:block ${tablaExpandida ? 'flex-1 min-h-0' : 'max-h-[calc(100vh-10rem)]'}`}>
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 shadow-[inset_0_-1px_0] shadow-slate-200 dark:shadow-slate-700">
                   <tr>

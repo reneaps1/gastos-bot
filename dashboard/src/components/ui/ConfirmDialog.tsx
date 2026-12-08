@@ -9,17 +9,19 @@ interface Props {
   confirmLabel?: string
   onConfirm: () => void
   loading?: boolean
+  /** Confirmacion abierta desde una ventana apilada (ver FormModal). */
+  apilado?: boolean
 }
 
 export function ConfirmDialog({
-  open, onOpenChange, title, description, confirmLabel = 'Eliminar', onConfirm, loading,
+  open, onOpenChange, title, description, confirmLabel = 'Eliminar', onConfirm, loading, apilado,
 }: Props) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 dark:bg-black/60 z-40" />
+        <Dialog.Overlay className={`fixed inset-0 bg-black/40 dark:bg-black/60 ${apilado ? 'z-[80]' : 'z-40'}`} />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-6 w-full max-w-sm"
+          className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 ${apilado ? 'z-[90]' : 'z-50'} bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-6 w-full max-w-sm`}
           aria-describedby="confirm-desc"
         >
           <Dialog.Title className="text-lg font-semibold text-slate-800 dark:text-slate-100 mb-2">

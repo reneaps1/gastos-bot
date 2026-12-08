@@ -1,9 +1,10 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { Loader2, ArrowRightLeft, ArrowUpDown, XCircle, Pencil, MessageSquare, Send, History, ChevronDown, ChevronUp } from 'lucide-react'
+import { Loader2, ArrowRightLeft, ArrowUpDown, XCircle, Equal, Pencil, MessageSquare, Send, History, ChevronDown, ChevronUp } from 'lucide-react'
 import { formatMXN, formatDateStr } from '@/lib/utils'
 import { getMexicoDateString } from '@/lib/quincena-selection'
 import { useToast } from '@/components/Toast'
+import { EditarTransaccionModal } from '@/components/ui/EditarTransaccionModal'
 
 // Detalle de las transacciones que componen el real de una partida de
 // presupuesto. Consulta solo por presupuestoId (sin filtro de tipo), que es
@@ -133,18 +134,24 @@ interface DetalleGastoProps {
   // modal; onCancelado cierra el modal (una linea Cancelada deja de tener
   // sentido seguir inspeccionando aqui) y refresca las listas.
   onAjustado?: (nuevoMontoRevisado: number) => void
+  // Se edito o elimino un movimiento de la linea desde la ventana de edicion:
+  // el caller recarga para que el Real de la linea y la tabla no queden viejos.
+  // Sin este callback las filas no son editables.
+  onTransaccionesCambiaron?: () => void
   onCancelado?: () => void
   onEditar?: () => void
 }
 
-export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancelado, onEditar }: DetalleGastoProps) {
+export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancelado, onEditar, onTransaccionesCambiaron }: DetalleGastoProps) {
   const { toast } = useToast()
   const [rows, setRows] = useState<TransaccionRow[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [historial, setHistorial] = useState<ReturnType<typeof historialSerie>>(null)
-  const [accionActiva, setAccionActiva] = useState<'ajustar' | 'cancelar' | null>(null)
+  const [accionActiva, setAccionActiva] = useState<'ajustar' | 'alReal' | 'cancelar' | null>(null)
+  const [editandoTxId, setEditandoTxId] = useState<number | null>(null)
+  const [txVersion, setTxVersion] = useState(0)
   const [montoAjuste, setMontoAjuste] = useState('')
   const [motivoAjuste, setMotivoAjuste] = useState('')
   const [notaCancelar, setNotaCancelar] = useState('')
@@ -191,7 +198,7 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
         if (!cancelado) setLoading(false)
       })
     return () => { cancelado = true }
-  }, [partida.id])
+  }, [partida.id, txVersion])
 
   // Historial auditable del monto de esta línea. Es distinto al historial de
   // la serie recurrente: aquí interesa cómo cambió Original → Vigente dentro
@@ -297,9 +304,14 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
   const puedeTraspasar = onTraspasar != null && esGastoAbierta && restante > 0
   const puedeAjustar = onAjustado != null && esGastoAbierta
   const puedeCancelar = onCancelado != null && esGastoAbierta
+  // "Ajustar al real": deja el Vigente igual a lo gastado, sin teclear el
+  // monto. Con real 0 no aplica (la API no acepta un vigente de 0; para eso
+  // esta Cancelar linea) y sin diferencia no hay nada que ajustar.
+  const puedeAjustarAlReal = puedeAjustar && partida.real > 0 && Math.abs(restante) >= 0.01
+  const editable = onTransaccionesCambiaron != null
 
-  async function guardarAjuste() {
-    const nuevo = parseFloat(montoAjuste)
+  async function guardarAjuste(alReal = false) {
+    const nuevo = alReal ? partida.real : parseFloat(montoAjuste)
     if (isNaN(nuevo) || nuevo < partida.real) {
       toast(`No puede quedar por debajo de lo ya gastado (${formatMXN(partida.real)})`, 'error')
       return
@@ -308,10 +320,10 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
     try {
       const res = await fetch(`/api/presupuestos/${partida.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ montoRevisado: nuevo, motivoCambio: motivoAjuste.trim() || undefined }),
+        body: JSON.stringify({ montoRevisado: nuevo, motivoCambio: alReal ? 'Ajuste al gasto real' : (motivoAjuste.trim() || undefined) }),
       })
       if (!res.ok) throw new Error()
-      toast('Monto vigente ajustado')
+      toast(alReal ? `Vigente ajustado al real: ${formatMXN(nuevo)}` : 'Monto vigente ajustado')
       setAccionActiva(null)
       setMotivoAjuste('')
       onAjustado?.(nuevo)
@@ -357,6 +369,12 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
                   <ArrowUpDown size={13} /> Ajustar vigente
                 </button>
               )}
+              {puedeAjustarAlReal && (
+                <button onClick={() => setAccionActiva('alReal')}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+                  <Equal size={13} /> Ajustar al real ({formatMXN(partida.real)})
+                </button>
+              )}
               {puedeTraspasar && (
                 <button onClick={onTraspasar}
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
@@ -392,9 +410,32 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
                   className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700 cursor-pointer">
                   Cancelar
                 </button>
-                <button onClick={guardarAjuste} disabled={guardando}
+                <button onClick={() => guardarAjuste()} disabled={guardando}
                   className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer">
                   {guardando && <Loader2 size={12} className="animate-spin" />} Guardar vigente
+                </button>
+              </div>
+            </div>
+          ) : accionActiva === 'alReal' ? (
+            <div className="p-3 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl space-y-2.5">
+              <p className="text-sm text-slate-700 dark:text-slate-200">
+                El vigente pasa de <span className="font-semibold tabular-nums">{formatMXN(presupuestado)}</span> a{' '}
+                <span className="font-semibold tabular-nums">{formatMXN(partida.real)}</span>{' '}
+                <span className={restante > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                  ({restante > 0 ? `libera ${formatMXN(restante)}` : `sube ${formatMXN(-restante)}`})
+                </span>
+              </p>
+              <p className="text-[11px] text-indigo-600/80 dark:text-indigo-400/80">
+                La línea queda sin saldo restante. El Original ({formatMXN(original)}) no cambia y el ajuste queda en el historial.
+              </p>
+              <div className="flex items-center gap-2 justify-end">
+                <button onClick={() => setAccionActiva(null)} disabled={guardando}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700 cursor-pointer">
+                  Cancelar
+                </button>
+                <button onClick={() => guardarAjuste(true)} disabled={guardando} autoFocus
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer">
+                  {guardando && <Loader2 size={12} className="animate-spin" />} Ajustar a {formatMXN(partida.real)}
                 </button>
               </div>
             </div>
@@ -582,7 +623,9 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
           <ul className="divide-y divide-slate-100 dark:divide-slate-700 sm:hidden">
             {rows.map(t => (
               <li key={t.id} className="py-2.5">
-                <div className="flex items-start justify-between gap-3">
+                <div className={`flex items-start justify-between gap-3 ${editable ? 'cursor-pointer' : ''}`}
+                  {...(editable ? { role: 'button', tabIndex: 0, 'aria-label': `Editar ${t.descripcion}`, onClick: () => setEditandoTxId(t.id),
+                    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditandoTxId(t.id) } } } : {})}>
                   <div className="min-w-0">
                     <p className="font-medium text-slate-800 dark:text-slate-100 text-sm truncate">{t.descripcion}</p>
                     <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
@@ -611,11 +654,13 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
                   <th className="py-2 pr-3 font-medium">Método</th>
                   <th className="py-2 pr-3 font-medium">Estatus</th>
                   <th className="py-2 text-right font-medium">Monto</th>
+                  {editable && <th className="py-2 w-8"><span className="sr-only">Editar</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50 dark:divide-slate-800/60">
                 {rows.map(t => (
-                  <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition-colors">
+                  <tr key={t.id} onClick={editable ? () => setEditandoTxId(t.id) : undefined}
+                    className={`group hover:bg-slate-50 dark:hover:bg-slate-700/30 transition-colors ${editable ? 'cursor-pointer' : ''}`}>
                     <td className="py-2 pr-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {formatDateStr(t.fecha, { day: '2-digit', month: 'short' })}
                     </td>
@@ -629,6 +674,15 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
                       )}
                     </td>
                     <td className="py-2 text-right tabular-nums font-semibold text-slate-800 dark:text-slate-100">{formatMXN(t.monto)}</td>
+                    {editable && (
+                      <td className="py-2 pl-2 text-right">
+                        <button type="button" onClick={e => { e.stopPropagation(); setEditandoTxId(t.id) }}
+                          aria-label={`Editar ${t.descripcion}`} title="Editar movimiento"
+                          className="p-1 rounded-md text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
+                          <Pencil size={13} />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -638,10 +692,19 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
           <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
             <span className="text-sm text-slate-500 dark:text-slate-400">
               {rows.length} {rows.length === 1 ? 'movimiento' : 'movimientos'}
+              {editable && <span className="text-xs text-slate-400 dark:text-slate-500"> · toca uno para editarlo</span>}
             </span>
             <span className="text-sm font-bold text-slate-800 dark:text-slate-100 tabular-nums">{formatMXN(total)}</span>
           </div>
         </>
+      )}
+
+      {editandoTxId != null && (
+        <EditarTransaccionModal
+          txId={editandoTxId}
+          onClose={() => setEditandoTxId(null)}
+          onChanged={() => { setTxVersion(v => v + 1); onTransaccionesCambiaron?.() }}
+        />
       )}
 
       <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-700">

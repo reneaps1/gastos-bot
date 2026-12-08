@@ -12,15 +12,18 @@ interface Props {
   maxWidthClass?: string
   /** Contenido opcional bajo el titulo, dentro del encabezado sticky. */
   subtitle?: React.ReactNode
+  /** Ventana abierta DESDE otra ventana: va una capa arriba y oscurece a la
+   *  de abajo, para que se lea como capa y no como dos ventanas encimadas. */
+  apilado?: boolean
 }
 
-export function FormModal({ open, onOpenChange, title, children, maxWidthClass = 'max-w-lg', subtitle }: Props) {
+export function FormModal({ open, onOpenChange, title, children, maxWidthClass = 'max-w-lg', subtitle, apilado }: Props) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 dark:bg-black/60 z-40" />
+        <Dialog.Overlay className={`fixed inset-0 bg-black/40 dark:bg-black/60 ${apilado ? 'z-[60]' : 'z-40'}`} />
         <Dialog.Content
-          className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto`}
+          className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 ${apilado ? 'z-[70]' : 'z-50'} bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto`}
           aria-describedby={undefined}
         >
           <div className="flex items-start justify-between gap-3 px-6 py-4 border-b border-slate-100 dark:border-slate-700 sticky top-0 bg-white dark:bg-slate-800 rounded-t-2xl z-10">
