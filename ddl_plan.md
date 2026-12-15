@@ -136,6 +136,7 @@ CREATE TABLE transacciones (
     monto           NUMERIC(12,2)       NOT NULL CHECK (monto > 0),
     metodo_pago_id  INT                 REFERENCES metodos_pago(id),
     credito_id      INT,                -- FK agregada después de crear creditos
+    cuenta_id       INT,                -- de que cuenta salio (FK a cuentas, ON DELETE SET NULL; migracion 20261215120000). Cuenta O credito, nunca los dos
     fecha_pago_programada DATE,
     estatus         estatus_pago        NOT NULL DEFAULT 'Pendiente',
     notas           TEXT,
@@ -149,6 +150,7 @@ CREATE INDEX idx_tx_categoria ON transacciones(categoria_id);
 CREATE INDEX idx_tx_fecha     ON transacciones(fecha);
 CREATE INDEX idx_tx_tipo      ON transacciones(tipo);
 CREATE INDEX idx_tx_credito   ON transacciones(credito_id);
+CREATE INDEX idx_tx_cuenta    ON transacciones(cuenta_id);
 ```
 
 ### Staging: Entrada rápida

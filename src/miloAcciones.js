@@ -276,6 +276,28 @@ function huellaCorte(corte) {
 //   ejecutar(payload, ctx) -> { mensaje, resultado }
 //     Solo corre despues del toque. Lanza error si algo falla.
 
+// Gastos pagados por cuenta despues de un corte y hasta `hastaISO`. Es solo
+// una referencia para el resumen: si la consulta falla, el corte se propone igual.
+async function gastoPorCuentaDesde(fechaCorte, hastaISO) {
+  try {
+    const filas = await prisma.transaccion.groupBy({
+      by: ['cuentaId'],
+      where: {
+        tipo: 'Gasto',
+        estatus: 'Pagado',
+        creditoId: null,
+        cuentaId: { not: null },
+        fecha: { gt: fechaCorte, lte: dbDate(hastaISO) },
+      },
+      _sum: { monto: true },
+    })
+    return new Map((filas || []).map(f => [f.cuentaId, Number(f._sum?.monto || 0)]))
+  } catch (error) {
+    console.error('MILO_ESTIMADO_ERROR', error.message)
+    return new Map()
+  }
+}
+
 const TIPOS = {
   'transaccion.registrar': {
     async preparar(args, ctx) {
@@ -618,6 +640,11 @@ const TIPOS = {
       }
       const heredar = ['previous', 'anterior', 'igual'].includes(resto)
 
+      // Referencia: corte anterior menos los gastos pagados con cada cuenta.
+      // Solo se menciona cuando hubo gastos con esa cuenta y lo capturado se
+      // aleja $100 o mas; no bloquea nada (el estimado no conoce ingresos).
+      const gastadoPorCuenta = previo ? await gastoPorCuentaDesde(previo.fechaCorte, fecha) : new Map()
+
       const montos = []
       const renglones = []
       for (const c of cuentas) {
@@ -625,7 +652,12 @@ const TIPOS = {
         const monto = dado ? dado.monto : heredar ? (previoPorCuenta.get(c.id) ?? 0) : 0
         montos.push({ cuentaId: c.id, monto, nota: dado?.nota || null })
         const marca = dado ? '' : heredar ? ' (igual que el corte anterior)' : ' (sin saldo)'
-        renglones.push(`• ${c.nombre} — ${formatMXN(monto)}${marca}${dado?.nota ? ` · ${dado.nota}` : ''}`)
+        const gastado = gastadoPorCuenta.get(c.id) || 0
+        const estimado = (previoPorCuenta.get(c.id) ?? 0) - gastado
+        const aviso = previoPorCuenta.has(c.id) && gastado > 0 && Math.abs(monto - estimado) >= 100
+          ? ` · estimado ${formatMXN(estimado)} (corte anterior − ${formatMXN(gastado)} gastados)`
+          : ''
+        renglones.push(`• ${c.nombre} — ${formatMXN(monto)}${marca}${dado?.nota ? ` · ${dado.nota}` : ''}${aviso}`)
       }
       const total = montos.reduce((s, m) => s + m.monto, 0)
 

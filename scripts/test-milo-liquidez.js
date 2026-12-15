@@ -58,7 +58,16 @@ function corteViejo() {
 
 const acciones = []
 let nextAccion = 1
+// Gasto pagado por cuenta desde el ultimo corte (para el estimado).
+let gastoPorCuenta = []
 const fakePrisma = {
+  presupuesto: { findMany: async () => [] },
+  transaccion: {
+    groupBy: async ({ where }) => gastoPorCuenta
+      .filter(g => (where.cuentaId?.not === null ? g.cuentaId != null : true))
+      .map(g => ({ cuentaId: g.cuentaId, _sum: { monto: g.monto } })),
+    aggregate: async () => ({ _sum: { monto: 300 } }),
+  },
   cuenta: { findMany: async ({ where } = {}) => CUENTAS.filter(c => (where?.activo ? c.activo : true)).sort((a, b) => a.orden - b.orden) },
   quincena: {
     findFirst: async ({ where }) => {
@@ -185,6 +194,20 @@ async function main() {
   check('con acciones deja la propuesta', con.ok && acciones.length === antes + 1 && acciones.at(-1).tipo === 'liquidez.registrar', JSON.stringify(con))
   const lista = await executeTool('list_liquidity_cuts', {})
   check('list_liquidity_cuts da id, fecha y total', lista.ok && lista.cuts[0].snapshotId === 12 && lista.cuts[0].cash === 6559.84, JSON.stringify(lista))
+
+  console.log('\n=== L7: estimado por cuenta (corte anterior - gastos con esa cuenta) ===')
+  cortes = [corteViejo()]
+  gastoPorCuenta = [{ cuentaId: 2, monto: 690.34 }, { cuentaId: 3, monto: 83.5 }, { cuentaId: null, monto: 120 }]
+  const p7 = await miloAcciones.proponer('liquidez.registrar', { balances: { BBVA: 0, Banamex: 3000, Efectivo: 1700, 'Vales Despensa': 86 } }, CTX)
+  check('propone', p7.ok, JSON.stringify(p7))
+  check('avisa la cuenta que se aleja $100 o mas del estimado', /Banamex — \$3,000\.00 · estimado \$4,000\.00 \(corte anterior − \$690\.34 gastados\)/.test(p7.resumen), p7.resumen)
+  check('una que cuadra no lleva aviso', /Efectivo — \$1,700\.00$/m.test(p7.resumen), p7.resumen)
+  check('una sin gastos tampoco', /BBVA — \$0\.00$/m.test(p7.resumen) && /Vales Despensa — \$86\.00$/m.test(p7.resumen), p7.resumen)
+  const liq = await executeTool('get_liquidity', {})
+  const banamex = liq.accounts?.find(a => a.account === 'Banamex')
+  check('get_liquidity trae el estimado por cuenta', liq.ok && banamex?.spentSinceCut === 690.34 && banamex?.estimatedNow === 4000, JSON.stringify(liq.accounts))
+  check('y lo que el estimado no explica', liq.spentWithoutAccountSinceCut === 120 && liq.spentWithCardSinceCut === 300, JSON.stringify(liq))
+  gastoPorCuenta = []
 
   console.log(`\n${pass} pasaron, ${fail} fallaron`)
   process.exit(fail > 0 ? 1 : 0)

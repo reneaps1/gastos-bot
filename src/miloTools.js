@@ -721,6 +721,7 @@ async function getLiquidity(args = {}) {
   const lineas = await finanzas.cargarLineasDeQuincena(prisma, snapshot.quincenaId)
   const vivo = finanzas.calcularFaltaPorPagar(lineas)
   const cutDate = finanzas.fechaISO(snapshot.fechaCorte)
+  const estimado = await estimadoDesdeCorte(snapshot)
 
   return {
     ok: true,
@@ -736,8 +737,35 @@ async function getLiquidity(args = {}) {
     periodPaymentsAtCut: Number(snapshot.pagosQuincena),
     actualExpensesAtCut: num(snapshot.gastosReales),
     forecastExpensesAtCut: num(snapshot.gastosPronosticados),
-    accounts,
+    accounts: accounts.map(a => ({ ...a, ...(estimado.porCuenta.get(a.account) || { spentSinceCut: 0, estimatedNow: a.amount }) })),
+    spentWithoutAccountSinceCut: estimado.sinCuenta,
+    spentWithCardSinceCut: estimado.conTarjeta,
+    estimateNote: 'estimatedNow = saldo del corte menos los gastos pagados con esa cuenta desde el corte. Solo conoce gastos: no ingresos, traspasos, retiros ni pagos de tarjeta. Es una referencia, NO un saldo: dilo así. spentWithoutAccountSinceCut es gasto que el estimado no explica.',
     note: 'cash es el saldo real del último corte. remainingToPay es el por pagar EN VIVO; los campos *AtCut son lo que se guardó al capturar el corte. Para "cuánto me queda" usa get_money_status.',
+  }
+}
+
+// Gasto pagado por cuenta desde un corte. La misma cuenta que hace el
+// dashboard en lib/liquidez-estimada.ts (misma frontera: despues del corte).
+async function estimadoDesdeCorte(snapshot) {
+  const where = { tipo: 'Gasto', estatus: 'Pagado', fecha: { gt: snapshot.fechaCorte } }
+  const [filas, tarjeta] = await Promise.all([
+    prisma.transaccion.groupBy({ by: ['cuentaId'], where: { ...where, creditoId: null }, _sum: { monto: true } }),
+    prisma.transaccion.aggregate({ where: { ...where, creditoId: { not: null } }, _sum: { monto: true } }),
+  ])
+  const gasto = new Map(filas.map(f => [f.cuentaId, Number(f._sum.monto || 0)]))
+  const porCuenta = new Map()
+  for (const row of snapshot.montos) {
+    const spent = gasto.get(row.cuentaId) || 0
+    porCuenta.set(row.cuenta?.nombre || null, {
+      spentSinceCut: redondear(spent),
+      estimatedNow: redondear(Number(row.monto) - spent),
+    })
+  }
+  return {
+    porCuenta,
+    sinCuenta: redondear(gasto.get(null) || 0),
+    conTarjeta: redondear(Number(tarjeta._sum.monto || 0)),
   }
 }
 
