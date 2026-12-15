@@ -162,6 +162,10 @@ function parseMessage(text, senderName, senderPhone, messageId, aiData = null) {
     descripcion,
     categoria: categoria || 'Personal',
     formaPago: formaPago || 'Efectivo',
+    // Lo que el TEXTO dice del metodo, sin el default. WhatsApp sigue usando
+    // `formaPago` (con su "Efectivo" por omision); Telegram usa este campo
+    // para no anotar un metodo que nadie declaro (ver src/cuentaGasto.js).
+    formaPagoDeclarada: detectPaymentMethod(text),
     tipo,
     // Solo se aplica si la categoria resulta ser "Ahorro"; para el resto
     // resolverTipoYDireccion la descarta.

@@ -539,6 +539,18 @@ async function searchTransactions(args = {}) {
   if (args.search) {
     where.descripcion = { contains: String(args.search), mode: 'insensitive' }
   }
+  if (args.account) {
+    const cuenta = String(args.account)
+    if (['ninguna', 'sin cuenta', 'none'].includes(cuenta.toLowerCase())) {
+      where.cuentaId = null
+      where.creditoId = null
+    } else {
+      where.OR = [
+        { cuenta: { nombre: { contains: cuenta, mode: 'insensitive' } } },
+        { credito: { nombre: { contains: cuenta, mode: 'insensitive' } } },
+      ]
+    }
+  }
 
   if (args.dateFrom || args.dateTo) {
     where.fecha = {}
@@ -574,6 +586,8 @@ async function searchTransactions(args = {}) {
         metodoPago: true,
         presupuesto: true,
         quincena: true,
+        cuenta: true,
+        credito: true,
       },
       orderBy,
       take: limit,
@@ -663,6 +677,9 @@ async function searchTransactions(args = {}) {
       category: tx.categoria?.nombre || null,
       user: tx.user?.nombre || null,
       paymentMethod: tx.metodoPago?.nombre || null,
+      // De donde salio: una cuenta o una tarjeta (nunca las dos). null = no se sabe.
+      account: tx.cuenta?.nombre || null,
+      card: tx.credito?.nombre || null,
       budgetLine: tx.presupuesto?.descripcion || null,
       source: tx.source,
     })),
@@ -704,6 +721,7 @@ async function getLiquidity(args = {}) {
   const lineas = await finanzas.cargarLineasDeQuincena(prisma, snapshot.quincenaId)
   const vivo = finanzas.calcularFaltaPorPagar(lineas)
   const cutDate = finanzas.fechaISO(snapshot.fechaCorte)
+  const estimado = await estimadoDesdeCorte(snapshot)
 
   return {
     ok: true,
@@ -719,8 +737,35 @@ async function getLiquidity(args = {}) {
     periodPaymentsAtCut: Number(snapshot.pagosQuincena),
     actualExpensesAtCut: num(snapshot.gastosReales),
     forecastExpensesAtCut: num(snapshot.gastosPronosticados),
-    accounts,
+    accounts: accounts.map(a => ({ ...a, ...(estimado.porCuenta.get(a.account) || { spentSinceCut: 0, estimatedNow: a.amount }) })),
+    spentWithoutAccountSinceCut: estimado.sinCuenta,
+    spentWithCardSinceCut: estimado.conTarjeta,
+    estimateNote: 'estimatedNow = saldo del corte menos los gastos pagados con esa cuenta desde el corte. Solo conoce gastos: no ingresos, traspasos, retiros ni pagos de tarjeta. Es una referencia, NO un saldo: dilo así. spentWithoutAccountSinceCut es gasto que el estimado no explica.',
     note: 'cash es el saldo real del último corte. remainingToPay es el por pagar EN VIVO; los campos *AtCut son lo que se guardó al capturar el corte. Para "cuánto me queda" usa get_money_status.',
+  }
+}
+
+// Gasto pagado por cuenta desde un corte. La misma cuenta que hace el
+// dashboard en lib/liquidez-estimada.ts (misma frontera: despues del corte).
+async function estimadoDesdeCorte(snapshot) {
+  const where = { tipo: 'Gasto', estatus: 'Pagado', fecha: { gt: snapshot.fechaCorte } }
+  const [filas, tarjeta] = await Promise.all([
+    prisma.transaccion.groupBy({ by: ['cuentaId'], where: { ...where, creditoId: null }, _sum: { monto: true } }),
+    prisma.transaccion.aggregate({ where: { ...where, creditoId: { not: null } }, _sum: { monto: true } }),
+  ])
+  const gasto = new Map(filas.map(f => [f.cuentaId, Number(f._sum.monto || 0)]))
+  const porCuenta = new Map()
+  for (const row of snapshot.montos) {
+    const spent = gasto.get(row.cuentaId) || 0
+    porCuenta.set(row.cuenta?.nombre || null, {
+      spentSinceCut: redondear(spent),
+      estimatedNow: redondear(Number(row.monto) - spent),
+    })
+  }
+  return {
+    porCuenta,
+    sinCuenta: redondear(gasto.get(null) || 0),
+    conTarjeta: redondear(Number(tarjeta._sum.monto || 0)),
   }
 }
 
@@ -747,6 +792,62 @@ async function listLiquidityCuts(args = {}) {
 }
 
 // ---- Catalogos -----------------------------------------------------------------
+
+// Gasto de un periodo repartido por de donde salio el dinero: cada cuenta,
+// cada tarjeta y lo que quedo sin cuenta. Solo gastos: es la pregunta "cuanto
+// hemos gastado en efectivo / con la tarjeta / de BBVA".
+async function getSpendingByAccount(args = {}) {
+  const period = args.period ? await resolvePeriod(args.period) : await resolvePeriod('current')
+  if (!period) return { ok: false, error: `No encontré el periodo ${args.period || 'actual'}.` }
+  const filas = await prisma.transaccion.groupBy({
+    by: ['cuentaId', 'creditoId'],
+    where: { quincenaId: period.id, tipo: 'Gasto' },
+    _sum: { monto: true },
+    _count: { _all: true },
+  })
+  const [cuentas, creditos] = await Promise.all([
+    prisma.cuenta.findMany({ select: { id: true, nombre: true, tipo: true } }),
+    prisma.credito.findMany({ select: { id: true, nombre: true } }),
+  ])
+  const cuentaPorId = new Map(cuentas.map(c => [c.id, c]))
+  const creditoPorId = new Map(creditos.map(c => [c.id, c]))
+  const byAccount = []
+  const byCard = []
+  const porTipo = new Map()
+  const sinCuenta = { total: 0, count: 0 }
+  let total = 0
+  for (const f of filas) {
+    const monto = Number(f._sum?.monto ?? 0)
+    const count = f._count?._all ?? 0
+    total += monto
+    if (f.creditoId != null) {
+      byCard.push({ card: creditoPorId.get(f.creditoId)?.nombre ?? `#${f.creditoId}`, total: monto, count })
+      const t = porTipo.get('Credito') ?? { total: 0, count: 0 }
+      t.total += monto; t.count += count; porTipo.set('Credito', t)
+    } else if (f.cuentaId != null) {
+      const c = cuentaPorId.get(f.cuentaId)
+      byAccount.push({ account: c?.nombre ?? `#${f.cuentaId}`, type: c?.tipo ?? null, total: monto, count })
+      const clave = c?.tipo || 'Otro'
+      const t = porTipo.get(clave) ?? { total: 0, count: 0 }
+      t.total += monto; t.count += count; porTipo.set(clave, t)
+    } else {
+      sinCuenta.total += monto
+      sinCuenta.count += count
+    }
+  }
+  const desc = (a, b) => b.total - a.total
+  return {
+    ok: true,
+    period: period.codigo,
+    total,
+    byAccount: byAccount.sort(desc),
+    byCard: byCard.sort(desc),
+    // Efectivo / Debito / Vales / Credito (tarjetas): "cuanto en efectivo".
+    byType: [...porTipo].map(([type, v]) => ({ type, ...v })).sort(desc),
+    // Gastos que nadie dijo de donde salieron (incluye todo lo anterior al 2026-12-15).
+    withoutAccount: sinCuenta,
+  }
+}
 
 async function listAccounts(args = {}) {
   const where = args.includeInactive ? {} : { activo: true }
@@ -961,7 +1062,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'search_transactions',
     description: 'Busca movimientos reales por periodo, categoría, usuario, tipo, estatus, texto, fechas o si están sin línea (unassigned=true: "gastos sin asignar/sueltos"). Devuelve totals con count, sum, max, min, avg, byType y byCategory sobre TODOS los movimientos del filtro; en Ahorro, sum, byType y byCategory ya restan los retiros (direction=Retiro), igual que el dashboard. "El gasto más alto": sort=amount_desc, limit=1. "En qué gasté más": totals.byCategory con type=Gasto. "Cuánto gasté hoy": dateFrom=dateTo=hoy, type=Gasto. "Últimos movimientos": sin filtros, limit 10.',
-    args: { period: 'opcional (' + PERIODO + ')', category: 'opcional', user: 'opcional', type: 'Gasto|Ingreso|Ahorro opcional', status: 'Pagado|Pendiente opcional', unassigned: 'boolean opcional', search: 'texto opcional', dateFrom: 'YYYY-MM-DD opcional', dateTo: 'YYYY-MM-DD opcional', sort: 'amount_desc|amount_asc|date_desc|date_asc opcional (default date_desc)', limit: '1-50 opcional' },
+    args: { period: 'opcional (' + PERIODO + ')', category: 'opcional', user: 'opcional', type: 'Gasto|Ingreso|Ahorro opcional', status: 'Pagado|Pendiente opcional', unassigned: 'boolean opcional', search: 'texto opcional', account: 'opcional: nombre de cuenta o tarjeta; "sin cuenta" para los que no la tienen', dateFrom: 'YYYY-MM-DD opcional', dateTo: 'YYYY-MM-DD opcional', sort: 'amount_desc|amount_asc|date_desc|date_asc opcional (default date_desc)', limit: '1-50 opcional' },
   },
   {
     name: 'get_liquidity',
@@ -972,6 +1073,11 @@ const TOOL_DEFINITIONS = [
     name: 'list_liquidity_cuts',
     description: 'Los últimos cortes de liquidez (id, fecha, quincena, total, validado). Para elegir cuál corregir o borrar.',
     args: { limit: 'opcional, default 5' },
+  },
+  {
+    name: 'get_spending_by_account',
+    description: 'Gasto de un periodo repartido por de dónde salió el dinero: por cuenta (byAccount), por tarjeta (byCard), por tipo (byType: Efectivo, Debito, Vales, Credito) y lo que quedó sin cuenta (withoutAccount). Para "cuánto hemos gastado en efectivo", "cuánto con la tarjeta", "cuánto salió de BBVA". Si withoutAccount.total > 0, dilo: esos gastos no están en ningún renglón.',
+    args: { period: 'opcional: ' + PERIODO + ' (default el actual)' },
   },
   {
     name: 'list_accounts',
@@ -1051,6 +1157,7 @@ const TOOL_HANDLERS = {
   get_liquidity: getLiquidity,
   list_liquidity_cuts: listLiquidityCuts,
   list_accounts: listAccounts,
+  get_spending_by_account: getSpendingByAccount,
   list_categories: listCategories,
   list_debts: listDebts,
   list_credits: listCredits,
@@ -1068,12 +1175,12 @@ const WRITE_TOOL_DEFINITIONS = [
   {
     name: 'proponer_registrar_movimiento',
     description: 'Propone REGISTRAR un movimiento nuevo (gasto, ingreso o ahorro; el tipo sale de la categoría). Úsalo cuando pidan anotar algo que no tiene el formato "200 super", p. ej. "registra un ingreso de 5000 de nómina ayer". No se guarda hasta que el usuario toca Confirmar.',
-    args: { amount: 'monto, requerido', description: 'texto corto, requerido', category: 'nombre de la categoría, requerido (list_categories)', date: 'YYYY-MM-DD, hoy o ayer; default hoy', paymentMethod: 'opcional', status: 'Pagado (default) o Pendiente', budgetLine: 'nombre de la línea, opcional', user: 'persona, opcional (default quien escribe)', direction: 'solo Ahorro: aporte (default) o retiro', savingsBucket: 'solo Ahorro: apartado (list_savings), opcional' },
+    args: { amount: 'monto, requerido', description: 'texto corto, requerido', category: 'nombre de la categoría, requerido (list_categories)', date: 'YYYY-MM-DD, hoy o ayer; default hoy', paymentMethod: 'opcional', account: 'cuenta de la que salió (BBVA, Efectivo...) o tarjeta con la que se pagó; opcional (list_accounts, list_credits)', status: 'Pagado (default) o Pendiente', budgetLine: 'nombre de la línea, opcional', user: 'persona, opcional (default quien escribe)', direction: 'solo Ahorro: aporte (default) o retiro', savingsBucket: 'solo Ahorro: apartado (list_savings), opcional' },
   },
   {
     name: 'proponer_editar_movimiento',
-    description: 'Propone CAMBIAR un movimiento existente: monto, descripción, fecha, categoría, forma de pago, estatus (Pagado/Pendiente) línea (budgetLine="ninguna" la quita) o quincena (period). Necesita el id: búscalo antes con search_transactions. Manda solo los campos que cambian. No se aplica hasta que el usuario toca Confirmar.',
-    args: { id: 'id del movimiento, requerido', amount: 'opcional', description: 'opcional', date: 'opcional', category: 'opcional', paymentMethod: 'opcional', status: 'Pagado|Pendiente opcional', budgetLine: 'opcional; "ninguna" para quitarla', period: 'opcional: pasarlo a otra quincena sin cambiar la fecha ("siguiente", "Q40")' },
+    description: 'Propone CAMBIAR un movimiento existente: monto, descripción, fecha, categoría, forma de pago, cuenta de la que salió (account), estatus (Pagado/Pendiente), línea (budgetLine="ninguna" la quita) o quincena (period). Necesita el id: búscalo antes con search_transactions. Manda solo los campos que cambian. No se aplica hasta que el usuario toca Confirmar.',
+    args: { id: 'id del movimiento, requerido', amount: 'opcional', description: 'opcional', date: 'opcional', category: 'opcional', paymentMethod: 'opcional', account: 'opcional: cuenta de la que salió o tarjeta; "ninguna" la quita', status: 'Pagado|Pendiente opcional', budgetLine: 'opcional; "ninguna" para quitarla', period: 'opcional: pasarlo a otra quincena sin cambiar la fecha ("siguiente", "Q40")' },
   },
   {
     name: 'proponer_borrar_movimiento',

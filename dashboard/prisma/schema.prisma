@@ -186,6 +186,7 @@ model Cuenta {
 
   creditos       Credito[]
   liquidezMontos LiquidezSnapshotCuenta[]
+  transacciones  Transaccion[]
 
   @@map("cuentas")
 }
@@ -229,6 +230,9 @@ model Transaccion {
   monto               Decimal             @db.Decimal(12, 2)
   metodoPagoId        Int?                @map("metodo_pago_id")
   creditoId           Int?                @map("credito_id")
+  // Cuenta de la que salio (o a la que entro) el dinero. NULL = no se sabe.
+  // Un gasto con tarjeta de credito lleva creditoId y NO lleva cuenta.
+  cuentaId            Int?                @map("cuenta_id")
   presupuestoId       Int?                @map("presupuesto_id")
   // Apartado de ahorro asignado (opcional). NULL = ahorro general / sin
   // apartado. Solo relevante para transacciones de categoria "Ahorro".
@@ -245,6 +249,7 @@ model Transaccion {
   categoria       Categoria   @relation(fields: [categoriaId], references: [id])
   metodoPago      MetodoPago? @relation(fields: [metodoPagoId], references: [id])
   credito         Credito?    @relation(fields: [creditoId], references: [id])
+  cuenta          Cuenta?     @relation(fields: [cuentaId], references: [id], onDelete: SetNull)
   presupuesto     Presupuesto? @relation(fields: [presupuestoId], references: [id], onDelete: SetNull)
   apartado        Apartado?   @relation(fields: [apartadoId], references: [id])
 
@@ -258,6 +263,7 @@ model Transaccion {
   @@index([fecha], name: "idx_tx_fecha")
   @@index([tipo], name: "idx_tx_tipo")
   @@index([creditoId], name: "idx_tx_credito")
+  @@index([cuentaId], name: "idx_tx_cuenta")
   @@index([presupuestoId], name: "idx_tx_presupuesto")
   @@index([apartadoId], name: "idx_tx_apartado")
   @@map("transacciones")

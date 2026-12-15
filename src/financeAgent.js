@@ -215,6 +215,7 @@ const GUIAS = `GUÍAS:
 
 function reglasDeCambios(canal) {
   return `- Puedes PROPONER cambios con las herramientas proponer_*. Nada cambia hasta que el usuario toca "Confirmar": NUNCA digas que algo ya quedó hecho. Habla de lo propuesto en presente o futuro ("el plan agrega 5 líneas", "te dejo el plan para confirmar"), jamás en pasado ("agregué", "creé", "moví", "ya quedó"). Tampoco prometas hacer algo después por tu cuenta ("mañana lo reviso"): di qué queda pendiente y que te lo pidan o que les avisarás.
+- De qué cuenta salió: cada gasto guarda su cuenta (BBVA, Efectivo...) o su tarjeta, nunca las dos. Al proponer un GASTO pasa account si el usuario la dijo; si no la dijo, propón igual sin account y pregunta al final de qué cuenta salió (una sola vez, junto con lo demás). No inventes la cuenta. Si nombra una cuenta que no existe, propón crearla con proponer_crear_cuenta en el mismo plan, antes del gasto. "Cuánto llevamos en efectivo / con tarjeta / de BBVA" -> get_spending_by_account.
 - Para editar o borrar necesitas el id: primero search_transactions. Si hay más de un candidato y no es obvio cuál, NO lo adivines: lista los candidatos (con fecha y monto) y pregunta cuál.
 - Si una herramienta de propuesta devuelve un error, corrígelo con otra herramienta y vuelve a proponer; solo si falta un dato que nada más el usuario tiene, pregúntalo. No inventes.
 ${canal === 'telegram' ? REGLA_GASTO_TELEGRAM : REGLA_GASTO_CON_BOTON}

@@ -108,6 +108,20 @@ async function resolverMetodoPago(nombre) {
   return elegirPorNombre(lista, nombre, 'forma de pago')
 }
 
+// De donde salio el dinero: una cuenta (BBVA, Efectivo...) o una tarjeta.
+// Primero se busca entre las cuentas activas y, si ninguna empata, entre las
+// tarjetas y creditos activos. Devuelve { cuenta } o { credito }.
+async function resolverDestino(nombre) {
+  const cuentas = await prisma.cuenta.findMany({ where: { activo: true }, orderBy: [{ orden: 'asc' }, { id: 'asc' }] })
+  const rc = elegirPorNombre(cuentas, nombre, 'cuenta')
+  if (rc.ok) return { ok: true, valor: { cuenta: rc.valor } }
+  const creditos = await prisma.credito.findMany({ where: { activo: true }, orderBy: { id: 'asc' } })
+  const rk = elegirPorNombre(creditos, nombre, 'tarjeta')
+  if (rk.ok) return { ok: true, valor: { credito: rk.valor } }
+  const nombres = [...cuentas.map(c => c.nombre), ...creditos.map(c => c.nombre)]
+  return { ok: false, error: `No encontré la cuenta o tarjeta "${nombre}". Las que hay: ${nombres.join(', ') || 'ninguna'}. Si no existe, propón crearla con proponer_crear_cuenta.` }
+}
+
 async function resolverUsuario(nombre) {
   const lista = await prisma.user.findMany({ where: { activo: true }, orderBy: { id: 'asc' } })
   return elegirPorNombre(lista, nombre, 'persona')
@@ -144,6 +158,8 @@ function huella(tx) {
     categoriaId: tx.categoriaId,
     presupuestoId: tx.presupuestoId ?? null,
     metodoPagoId: tx.metodoPagoId ?? null,
+    cuentaId: tx.cuentaId ?? null,
+    creditoId: tx.creditoId ?? null,
     estatus: tx.estatus,
     quincenaId: tx.quincenaId ?? null,
   }
@@ -173,7 +189,7 @@ function mismaHuella(actual, guardada) {
 async function cargarMovimiento(id) {
   return prisma.transaccion.findUnique({
     where: { id },
-    include: { categoria: true, presupuesto: true, metodoPago: true, quincena: true },
+    include: { categoria: true, presupuesto: true, metodoPago: true, quincena: true, cuenta: true, credito: true },
   })
 }
 
@@ -260,6 +276,28 @@ function huellaCorte(corte) {
 //   ejecutar(payload, ctx) -> { mensaje, resultado }
 //     Solo corre despues del toque. Lanza error si algo falla.
 
+// Gastos pagados por cuenta despues de un corte y hasta `hastaISO`. Es solo
+// una referencia para el resumen: si la consulta falla, el corte se propone igual.
+async function gastoPorCuentaDesde(fechaCorte, hastaISO) {
+  try {
+    const filas = await prisma.transaccion.groupBy({
+      by: ['cuentaId'],
+      where: {
+        tipo: 'Gasto',
+        estatus: 'Pagado',
+        creditoId: null,
+        cuentaId: { not: null },
+        fecha: { gt: fechaCorte, lte: dbDate(hastaISO) },
+      },
+      _sum: { monto: true },
+    })
+    return new Map((filas || []).map(f => [f.cuentaId, Number(f._sum?.monto || 0)]))
+  } catch (error) {
+    console.error('MILO_ESTIMADO_ERROR', error.message)
+    return new Map()
+  }
+}
+
 const TIPOS = {
   'transaccion.registrar': {
     async preparar(args, ctx) {
@@ -283,6 +321,14 @@ const TIPOS = {
         const r = await resolverMetodoPago(args.paymentMethod)
         if (!r.ok) return r
         metodoPago = r.valor
+      }
+
+      // De que cuenta salio, o con que tarjeta. Una u otra, nunca las dos.
+      let destino = null
+      if (args.account && !SIN_LINEA.has(normalize(args.account))) {
+        const r = await resolverDestino(args.account)
+        if (!r.ok) return r
+        destino = r.valor
       }
 
       let usuario = null
@@ -329,6 +375,8 @@ const TIPOS = {
         monto,
         metodoPagoId: metodoPago?.id ?? null,
         presupuestoId: linea?.id ?? null,
+        ...(destino?.cuenta ? { cuentaId: destino.cuenta.id } : {}),
+        ...(destino?.credito ? { creditoId: destino.credito.id } : {}),
         estatus,
         userId,
         ...(direccion ? { direccion, apartadoId: apartado?.id ?? null } : {}),
@@ -340,6 +388,8 @@ const TIPOS = {
         `• Estatus: ${estatus}`,
       ]
       if (metodoPago) renglones.push(`• Forma de pago: ${metodoPago.nombre}`)
+      if (destino?.cuenta) renglones.push(`• Sale de: ${destino.cuenta.nombre}`)
+      if (destino?.credito) renglones.push(`• Con tarjeta: ${destino.credito.nombre} (queda Pendiente hasta que la pagues)`)
       if (linea) renglones.push(`• Línea: ${linea.descripcion}`)
       if (usuario) renglones.push(`• Persona: ${usuario.nombre}`)
       if (apartado) renglones.push(`• Apartado: ${apartado.nombre}`)
@@ -452,6 +502,26 @@ const TIPOS = {
         if (r.valor.id !== tx.metodoPagoId) {
           cambios.metodoPagoId = r.valor.id
           renglones.push(`• Forma de pago: ${tx.metodoPago?.nombre || '—'} → ${r.valor.nombre}`)
+        }
+      }
+
+      if (args.account) {
+        const antes = tx.credito ? `tarjeta ${tx.credito.nombre}` : tx.cuenta?.nombre || 'sin cuenta'
+        if (SIN_LINEA.has(normalize(args.account))) {
+          if (tx.cuentaId != null) {
+            cambios.cuentaId = null
+            renglones.push(`• Cuenta: ${antes} → sin cuenta`)
+          }
+        } else {
+          const r = await resolverDestino(args.account)
+          if (!r.ok) return r
+          if (r.valor.cuenta && r.valor.cuenta.id !== tx.cuentaId) {
+            cambios.cuentaId = r.valor.cuenta.id
+            renglones.push(`• Cuenta: ${antes} → ${r.valor.cuenta.nombre}`)
+          } else if (r.valor.credito && r.valor.credito.id !== tx.creditoId) {
+            cambios.creditoId = r.valor.credito.id
+            renglones.push(`• Cuenta: ${antes} → tarjeta ${r.valor.credito.nombre}`)
+          }
         }
       }
 
@@ -570,6 +640,11 @@ const TIPOS = {
       }
       const heredar = ['previous', 'anterior', 'igual'].includes(resto)
 
+      // Referencia: corte anterior menos los gastos pagados con cada cuenta.
+      // Solo se menciona cuando hubo gastos con esa cuenta y lo capturado se
+      // aleja $100 o mas; no bloquea nada (el estimado no conoce ingresos).
+      const gastadoPorCuenta = previo ? await gastoPorCuentaDesde(previo.fechaCorte, fecha) : new Map()
+
       const montos = []
       const renglones = []
       for (const c of cuentas) {
@@ -577,7 +652,12 @@ const TIPOS = {
         const monto = dado ? dado.monto : heredar ? (previoPorCuenta.get(c.id) ?? 0) : 0
         montos.push({ cuentaId: c.id, monto, nota: dado?.nota || null })
         const marca = dado ? '' : heredar ? ' (igual que el corte anterior)' : ' (sin saldo)'
-        renglones.push(`• ${c.nombre} — ${formatMXN(monto)}${marca}${dado?.nota ? ` · ${dado.nota}` : ''}`)
+        const gastado = gastadoPorCuenta.get(c.id) || 0
+        const estimado = (previoPorCuenta.get(c.id) ?? 0) - gastado
+        const aviso = previoPorCuenta.has(c.id) && gastado > 0 && Math.abs(monto - estimado) >= 100
+          ? ` · estimado ${formatMXN(estimado)} (corte anterior − ${formatMXN(gastado)} gastados)`
+          : ''
+        renglones.push(`• ${c.nombre} — ${formatMXN(monto)}${marca}${dado?.nota ? ` · ${dado.nota}` : ''}${aviso}`)
       }
       const total = montos.reduce((s, m) => s + m.monto, 0)
 

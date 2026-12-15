@@ -133,6 +133,7 @@ El proyecto esta en **Fase 8 / Fase 9**. Las fases pueden ejecutarse en paralelo
 | Bot centrado en la linea: la categoria sigue a la linea sin preguntar; entrenamiento solo de linea | cerrado (#130) | `assignLine` en `src/budgetActions.js`, `src/entrenamiento.js`, `src/sugerenciaLinea.js` |
 | Entrenamiento "Yo te escribo palabras" (menu de estilos, tabla `clasificador_ejemplos`) | cerrado (#131, #132, #133) | `src/entrenamientoPalabras.js`, migracion `20261102120000_clasificador_ejemplos` |
 | Con sugerida, el gasto se manda directo a la linea (boton para cambiarla) | en revision | `registrarGastoTelegram` en `src/index.js` |
+| De que cuenta salio cada gasto (Telegram y agente) + liquidez estimada por cuenta | en revision | `src/cuentaGasto.js`, `assignAccount` en `src/budgetActions.js`, `dashboard/src/lib/liquidez-estimada.ts`, migracion `20261215120000_transaccion_cuenta` |
 | Milo agente con acciones confirmadas: el agente propone cambios (`proponer_*`) y el boton Confirmar los aplica via la API del dashboard. PR 1: movimientos (registrar, editar, borrar) | en revision | `src/miloAcciones.js`, `src/dashboardApi.js`, migracion `20261113120000_milo_acciones` |
 | Agente con acciones: cortes de liquidez (nuevo, corregir, borrar) | en revision | `liquidez.*` en `src/miloAcciones.js`, `scripts/test-milo-liquidez.js` |
 | Agente con acciones: presupuesto (incl. traspasos), deudas y creditos, cuentas y configuracion | cerrado (#150, #152, #153) | `src/miloAccionesPresupuesto.js`, `src/miloAccionesConfig.js`, `src/miloAccionesCierre.js`, `src/miloAccionesAhorroDeudas.js` |
@@ -389,6 +390,46 @@ Reglas que no se pueden relajar:
 Los **traspasos** entre lineas (cubrir un excedente moviendo `montoRevisado`) NO estan implementados en el bot y no deben estarlo: esa operacion valida que la linea donante no quede por debajo de lo ya gastado y escribe su bitacora en la misma transaccion de base de datos. Cuando un gasto rebasa su linea, el bot avisa y ofrece un boton `url` al dashboard (`DASHBOARD_URL`, default `https://gastos-dashboard-tfxp.onrender.com`), que es donde vive `POST /api/presupuestos/[id]/transferir`. Dos implementaciones de una operacion financiera auditada es como terminan desincronizandose.
 
 El canal de WhatsApp **no cambia**: ahi la regla sigue siendo que el bot nunca pregunta ni fija `presupuestoId` (ver `scripts/test-bot-flow.js`). Que esas 18 pruebas sigan verdes es la señal de que no se filtro comportamiento de un canal al otro.
+
+### De que cuenta salio cada gasto (2026-12-15)
+
+Hasta este cambio un movimiento solo guardaba el metodo generico (`metodoPagoId`) y, si nadie decia nada, el parser ponia "Efectivo". No se sabia de que cuenta salia el dinero y ni el dato generico era confiable.
+
+Decisiones de Rene: **botones + recordar** (el gasto se guarda siempre; Milo usa la cuenta habitual cuando esta seguro, lo dice y deja cambiarla; si no, pregunta con botones), **tarjeta de credito = ligar al credito** (`creditoId`; no descuenta de ninguna cuenta) y **liquidez estimada como referencia** (no hay saldos automaticos).
+
+Modelo: `transacciones.cuenta_id` (migracion `20261215120000_transaccion_cuenta`, en los dos Prisma) apunta al mismo catalogo `cuentas` de los cortes de liquidez. Un movimiento va a una cuenta **o** a una tarjeta, nunca a las dos (`dashboard/src/lib/validar-cuenta-movimiento.ts`). Lo historico queda sin cuenta: no hay backfill.
+
+Como decide el bot de Telegram (`src/cuentaGasto.js`, solo gastos):
+
+| Caso | Que hace |
+|---|---|
+| El mensaje nombra la cuenta o la tarjeta ("640 super bbva", "con la nu") | La escribe y dice "Salio de *BBVA*", con boton **Cambiar cuenta** |
+| No la nombra, pero 6 de los ultimos 8 gastos de esa persona fueron del mismo lugar | Usa esa (habitual), lo dice y deja cambiarla |
+| Ninguna de las dos | Manda la pregunta en un mensaje aparte con un boton por cuenta y tarjeta, mas "Sin cuenta" |
+
+"efectivo", "vales" o "debito" a secas solo resuelven si hay UNA cuenta activa de ese tipo. Las cuentas de tipo Inversion no se ofrecen. Una cuenta nueva (Milo las crea con `proponer_crear_cuenta`) aparece en los botones en el siguiente gasto: la lista se lee de la base cada vez.
+
+| Prefijo | Significado |
+|---|---|
+| `cu:<tx>:<cuenta>` | salio de esa cuenta (`0` = quitar la cuenta) |
+| `ck:<tx>:<credito>` | fue con esa tarjeta |
+| `cm:<tx>:<0\|1>` | abrir el menu de cuentas (`1` = editar el mensaje del menu, `0` = mensaje nuevo) |
+
+Reglas que no se pueden relajar:
+
+- **El default "Efectivo" se retiro en Telegram.** Si no se declaro el metodo, no se inventa: `parser.js` expone `formaPagoDeclarada` y Telegram usa esa. WhatsApp conserva `formaPago` con su default de siempre y no pregunta nada (`scripts/test-bot-flow.js`).
+- **Lo habitual siempre se ve y siempre se puede cambiar**, igual que la linea sugerida.
+- **`callback_data` es entrada no confiable.** `assignAccount()` valida contra la base que el movimiento exista y sea Gasto, que la cuenta o el credito existan y esten activos, y rechaza un movimiento que ya tiene pagos programados. Un segundo toque es no-op.
+- **El bot solo enlaza.** `ck:` escribe `creditoId` y nada mas: no programa pagos ni cambia el estatus. Una compra a meses se sigue dando de alta con el agente o en el dashboard (`POST /api/transacciones`), que es la unica implementacion de los pagos programados.
+- La escritura de `cu:`/`ck:` va directo por Prisma (como `pl:`), no por la API del dashboard: asi no depende de que el dashboard este despierto.
+
+Agente: `account` en `proponer_registrar_movimiento` y `proponer_editar_movimiento` (cuenta o tarjeta por nombre; entra en la huella), `search_transactions` devuelve y filtra por cuenta, y `get_spending_by_account` da el gasto de la quincena por cuenta, por tarjeta, por tipo y lo que quedo sin cuenta.
+
+Dashboard: select "Cuenta de la que salio" en Transacciones y en la edicion desde el detalle de una linea, filtro "Cuenta" (incluye "Sin cuenta") y `cuentaId`/`creditoId` en `audit_log`.
+
+**Liquidez estimada** (`dashboard/src/lib/liquidez-estimada.ts`, `GET /api/liquidez/estimado`): por cuenta, saldo del ultimo corte menos los gastos Pagados con esa cuenta desde ese corte (misma frontera que la conciliacion: despues del corte). Se ve bajo cada cuenta al capturar un corte, con la diferencia contra lo tecleado y el total de gasto sin cuenta que el estimado no explica. `get_liquidity` trae lo mismo (`estimatedNow`, `spentSinceCut`) y la propuesta de un corte marca la cuenta que se aleja $100 o mas. Es una referencia, no un saldo: solo conoce gastos; ingresos, traspasos, retiros y pagos de tarjeta no se rastrean por cuenta. Nunca escribe ni bloquea un corte.
+
+Pruebas: `scripts/test-cuenta-gasto.js`, casos CU1-CU6 de `scripts/test-telegram-flow.js`, B2 de `scripts/test-milo-endurecer.js` y L7 de `scripts/test-milo-liquidez.js`.
 
 ### Mover un gasto ya registrado, en lenguaje natural
 

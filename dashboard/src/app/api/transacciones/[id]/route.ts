@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { resolverTipoYDireccion } from '@/lib/transaccion-ahorro'
+import { validarCuentaMovimiento } from '@/lib/validar-cuenta-movimiento'
 import { validarEnlacePresupuesto } from '@/lib/validar-enlace-presupuesto'
 import { CAMPOS_TRANSACCION, origenDeLaPeticion, registrarAuditoria } from '@/lib/audit-log'
 
@@ -17,7 +18,7 @@ export async function GET(
 
     const transaccion = await prisma.transaccion.findUnique({
       where: { id },
-      include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true },
+      include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true, cuenta: true, credito: { select: { id: true, nombre: true } } },
     })
 
     if (!transaccion) {
@@ -43,7 +44,7 @@ export async function PUT(
     }
 
     const body = await request.json()
-    const { fecha, quincenaId, userId, descripcion, categoriaId, tipo, direccion, apartadoId, monto, metodoPagoId, estatus, notas, presupuestoId } = body
+    const { fecha, quincenaId, userId, descripcion, categoriaId, tipo, direccion, apartadoId, monto, metodoPagoId, estatus, notas, presupuestoId, cuentaId, creditoId } = body
 
     // Si cambia la categoria, el tipo, o la direccion, hay que re-resolver
     // contra la categoria efectiva para que una transaccion de "Ahorro"
@@ -138,6 +139,38 @@ export async function PUT(
     }
     const origen = await origenDeLaPeticion()
 
+    // De donde salio el dinero: una cuenta o una tarjeta, nunca las dos (ver
+    // @/lib/validar-cuenta-movimiento). Elegir una suelta la otra.
+    //
+    // Ligar a una tarjeta desde aqui es SOLO el enlace (lo que hace el POST
+    // cuando no trae fechaPagoProgramada): no programa pagos. Un movimiento
+    // que ya tiene pagos programados (compra a meses) no se re-liga por aqui,
+    // porque esos pagos seguirian apuntando a la tarjeta anterior.
+    let cuentaIdFinal: number | null | undefined =
+      cuentaId !== undefined ? (cuentaId ? parseInt(cuentaId) : null) : undefined
+    let creditoIdFinal: number | null | undefined =
+      creditoId !== undefined ? (creditoId ? parseInt(creditoId) : null) : undefined
+    if (cuentaIdFinal !== undefined || creditoIdFinal !== undefined) {
+      if (creditoIdFinal !== undefined && creditoIdFinal !== antes.creditoId) {
+        const pagos = await prisma.creditoPago.count({ where: { transaccionId: id } })
+        if (pagos > 0) {
+          return NextResponse.json({ error: 'Este movimiento tiene pagos programados; su tarjeta se cambia desde Transacciones' }, { status: 400 })
+        }
+      }
+      if (cuentaIdFinal != null && creditoIdFinal === undefined && antes.creditoId != null) {
+        const pagos = await prisma.creditoPago.count({ where: { transaccionId: id } })
+        if (pagos > 0) {
+          return NextResponse.json({ error: 'Este movimiento es una compra a credito con pagos programados; no puede pasar a una cuenta' }, { status: 400 })
+        }
+        creditoIdFinal = null
+      }
+      if (creditoIdFinal != null && cuentaIdFinal === undefined) cuentaIdFinal = null
+      const invalida = await validarCuentaMovimiento(cuentaIdFinal ?? null, creditoIdFinal ?? null)
+      if (invalida) {
+        return NextResponse.json({ error: invalida.error }, { status: 400 })
+      }
+    }
+
     // El cambio y su bitacora van en la misma transaccion de base: un cambio
     // financiero sin rastro es justo lo que audit_log existe para evitar.
     const transaccion = await prisma.$transaction(async tx => {
@@ -156,11 +189,13 @@ export async function PUT(
           ...(estatus && { estatus }),
           ...(notas !== undefined && { notas }),
           ...(presupuestoIdFinal !== undefined && { presupuestoId: presupuestoIdFinal }),
+          ...(cuentaIdFinal !== undefined && { cuentaId: cuentaIdFinal }),
+          ...(creditoIdFinal !== undefined && { creditoId: creditoIdFinal }),
         },
         // metodoPago va incluido igual que en el GET de la lista: quien parchea
         // su copia local con esta respuesta (la edicion inline de la tabla)
         // necesita el nombre, no solo el metodoPagoId.
-        include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true },
+        include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true, cuenta: true, credito: { select: { id: true, nombre: true } } },
       })
       await registrarAuditoria(tx, {
         tabla: 'transacciones', registroId: id, operacion: 'UPDATE',

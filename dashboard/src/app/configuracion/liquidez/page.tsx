@@ -51,6 +51,14 @@ interface DescuadreResponse {
   conciliacion: Conciliacion | null
 }
 
+interface EstimadoCuenta { cuentaId: number; nombre: string; base: number; gastado: number; movimientos: number; estimado: number }
+interface LiquidezEstimada {
+  base: { snapshotId: number; fechaCorte: string } | null
+  cuentas: EstimadoCuenta[]
+  sinCuenta: { total: number; movimientos: number }
+  conTarjeta: { total: number; movimientos: number }
+}
+
 interface MontoFormLinea { cuentaId: number; nombre: string; tipo: string | null; icono: string | null; monto: string; nota: string; inactiva?: boolean }
 
 const EMPTY_FORM = {
@@ -116,6 +124,7 @@ function LiquidezConfigContent() {
   const [ajusteSaving, setAjusteSaving] = useState(false)
   const [triageOpen, setTriageOpen] = useState(false)
   const [cuentasActivas, setCuentasActivas] = useState<CuentaLite[]>([])
+  const [estimada, setEstimada] = useState<LiquidezEstimada | null>(null)
 
   useEffect(() => {
     fetch('/api/quincenas').then(r => r.json()).then((data: Quincena[]) => {
@@ -245,6 +254,21 @@ function LiquidezConfigContent() {
   }, [quincenaId])
 
   useEffect(() => { fetchIngresosVivo() }, [fetchIngresosVivo])
+
+  // Estimado por cuenta para comparar contra lo que se teclea: ultimo corte
+  // anterior a la fecha elegida menos los gastos pagados con cada cuenta.
+  const editingId = editing?.id ?? null
+  useEffect(() => {
+    if (!modalOpen || !form.fechaCorte) return
+    let vigente = true
+    const params = new URLSearchParams({ hasta: form.fechaCorte })
+    if (editingId) params.set('excluirId', String(editingId))
+    fetch(`/api/liquidez/estimado?${params}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then((data: LiquidezEstimada | null) => { if (vigente) setEstimada(data) })
+      .catch(() => { if (vigente) setEstimada(null) })
+    return () => { vigente = false }
+  }, [modalOpen, form.fechaCorte, editingId])
 
   function montosDesdeActivas(): MontoFormLinea[] {
     return cuentasActivas.map(c => ({ cuentaId: c.id, nombre: c.nombre, tipo: c.tipo, icono: c.icono, monto: '', nota: '' }))
@@ -733,6 +757,9 @@ function LiquidezConfigContent() {
             <div className="grid grid-cols-2 gap-4">
               {form.montos.map(m => {
                 const Icon = resolveCuentaIcon(m.icono)
+                const est = estimada?.base ? estimada.cuentas.find(c => c.cuentaId === m.cuentaId) : undefined
+                const capturado = m.monto === '' ? null : parseFloat(m.monto)
+                const diferencia = est && capturado != null && !Number.isNaN(capturado) ? capturado - est.estimado : null
                 return (
                   <div key={m.cuentaId}>
                     <Label htmlFor={`lq-cta-${m.cuentaId}`}>
@@ -747,6 +774,17 @@ function LiquidezConfigContent() {
                       value={m.monto} onChange={e => setMontoLinea(m.cuentaId, 'monto', e.target.value)}
                       className={fieldClass()}
                     />
+                    {est && (est.base !== 0 || est.gastado !== 0) && (
+                      <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400" data-testid={`lq-est-${m.cuentaId}`}>
+                        Estimado {formatMXN(est.estimado)}
+                        {est.gastado > 0 && <> · {formatMXN(est.base)} − {formatMXN(est.gastado)} gastados</>}
+                        {diferencia != null && Math.abs(diferencia) >= 0.01 && (
+                          <span className={`ml-1 font-medium ${Math.abs(diferencia) >= 100 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
+                            · capturaste {formatMXN(Math.abs(diferencia))} {diferencia > 0 ? 'más' : 'menos'}
+                          </span>
+                        )}
+                      </p>
+                    )}
                     {m.tipo === 'Otro' && (
                       <input
                         type="text" placeholder="¿De qué se trata?" value={m.nota}
@@ -757,6 +795,23 @@ function LiquidezConfigContent() {
                   </div>
                 )
               })}
+            </div>
+          )}
+
+          {estimada?.base && form.montos.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400" data-testid="lq-est-nota">
+              <p>
+                El estimado parte del corte del {formatDate(estimada.base.fechaCorte)} y solo resta los gastos pagados con cada cuenta.
+                No conoce ingresos, traspasos, retiros ni pagos de tarjeta: es una referencia, no un saldo.
+              </p>
+              {estimada.sinCuenta.total > 0 && (
+                <p className="mt-1 text-amber-600 dark:text-amber-400">
+                  {formatMXN(estimada.sinCuenta.total)} en {estimada.sinCuenta.movimientos} gasto{estimada.sinCuenta.movimientos === 1 ? '' : 's'} sin cuenta desde ese corte: el estimado no los explica. En Transacciones, el filtro Cuenta → Sin cuenta los muestra.
+                </p>
+              )}
+              {estimada.conTarjeta.total > 0 && (
+                <p className="mt-1">{formatMXN(estimada.conTarjeta.total)} se pagaron con tarjeta de crédito (no salen de ninguna cuenta).</p>
+              )}
             </div>
           )}
 

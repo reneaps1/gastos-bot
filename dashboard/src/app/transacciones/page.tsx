@@ -55,6 +55,10 @@ interface Transaccion {
   presupuesto: { id: number; descripcion: string } | null
   quincenaId: number; categoriaId: number; userId: number | null; metodoPagoId: number | null; creditoId: number | null
   presupuestoId: number | null
+  // De donde salio el dinero: una cuenta o, si fue con tarjeta, un credito.
+  cuentaId: number | null
+  cuenta: { id: number; nombre: string } | null
+  credito: { id: number; nombre: string } | null
 }
 
 // Campos que se pueden editar desde la tabla. Se usan para decidir si una
@@ -92,7 +96,7 @@ interface AsignarPlanState {
 
 const EMPTY_FORM = {
   fecha: getMexicoDateString(), descripcion: '', categoriaId: '',
-  tipo: 'Gasto', direccion: 'Aporte', monto: '', quincenaId: '', userId: '', metodoPagoId: '',
+  tipo: 'Gasto', direccion: 'Aporte', monto: '', quincenaId: '', userId: '', metodoPagoId: '', cuentaId: '',
   creditoId: '', totalPagos: '', fechaPagoProgramada: '',
   estatus: 'Pendiente', notas: '', presupuestoId: '',
 }
@@ -198,6 +202,8 @@ export default function TransaccionesPage() {
   const [users, setUsers] = useState<User[]>([])
   const [metodosPago, setMetodosPago] = useState<MetodoPago[]>([])
   const [creditos, setCreditos] = useState<Credito[]>([])
+  const [cuentas, setCuentas] = useState<{ id: number; nombre: string }[]>([])
+  const [cuentaIds, setCuentaIds] = useState<string[]>([])
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editingTx, setEditingTx] = useState<Transaccion | null>(null)
@@ -223,7 +229,9 @@ export default function TransaccionesPage() {
       fetch('/api/users').then(r => r.json()),
       fetch('/api/metodos-pago').then(r => r.json()),
       fetch('/api/creditos').then(r => r.json()),
-    ]).then(([q, c, u, m, cr]) => {
+      fetch('/api/cuentas?activo=true').then(r => r.json()).catch(() => []),
+    ]).then(([q, c, u, m, cr, cu]) => {
+      setCuentas(Array.isArray(cu) ? cu : [])
       setQuincenas(q)
       setCategorias(c)
       setUsers(u)
@@ -270,6 +278,7 @@ export default function TransaccionesPage() {
     for (const v of userIds) params.append('userId', v)
     for (const v of estatuses) params.append('estatus', v)
     for (const v of metodoPagoIds) params.append('metodoPagoId', v)
+    for (const v of cuentaIds) params.append('cuentaId', v)
     if (asignacion) params.set('asignado', asignacion)
     if (debouncedSearch) params.set('busqueda', debouncedSearch)
     if (montoRango.min) params.set('montoMin', montoRango.min)
@@ -278,7 +287,7 @@ export default function TransaccionesPage() {
     if (fechaRango.hasta) params.set('fechaHasta', fechaRango.hasta)
     if (orden) { params.set('sort', orden.key); params.set('dir', orden.dir) }
     return params.toString()
-  }, [selectedQuincenaIds, tipos, categoriaIds, userIds, estatuses, metodoPagoIds, asignacion, debouncedSearch, montoRango, fechaRango, orden])
+  }, [selectedQuincenaIds, tipos, categoriaIds, userIds, estatuses, metodoPagoIds, cuentaIds, asignacion, debouncedSearch, montoRango, fechaRango, orden])
 
   const fetchTxs = useCallback(async () => {
     if (!quincenaId) { setLoading(false); return }
@@ -383,6 +392,8 @@ export default function TransaccionesPage() {
       metodoPagoId,
       estatus: metodo?.nombre === 'Credito' ? 'Pendiente' : f.estatus,
       creditoId: metodo?.nombre === 'Credito' ? f.creditoId : '',
+      // Con tarjeta no hay cuenta: se afecta hasta que se paga la tarjeta.
+      cuentaId: metodo?.nombre === 'Credito' ? '' : f.cuentaId,
       totalPagos: metodo?.nombre === 'Credito' ? f.totalPagos : '',
       fechaPagoProgramada: metodo?.nombre === 'Credito' ? f.fechaPagoProgramada : '',
     }))
@@ -396,6 +407,7 @@ export default function TransaccionesPage() {
       categoriaId: tx.categoriaId.toString(), tipo: tx.tipo, direccion: tx.direccion ?? 'Aporte',
       monto: tx.monto.toString(), quincenaId: tx.quincenaId.toString(),
       userId: tx.userId?.toString() ?? '', metodoPagoId: tx.metodoPagoId?.toString() ?? '',
+      cuentaId: tx.cuentaId?.toString() ?? '',
       creditoId: tx.creditoId?.toString() ?? '', totalPagos: '', fechaPagoProgramada: '',
       estatus: tx.estatus, notas: tx.notas ?? '',
       presupuestoId: tx.presupuestoId?.toString() ?? '',
@@ -430,6 +442,7 @@ export default function TransaccionesPage() {
         tipo: form.tipo, direccion: esAhorro ? form.direccion : null,
         monto: form.monto, quincenaId: form.quincenaId, quincenaConsumoId: form.quincenaId,
         userId: form.userId || null, metodoPagoId: form.metodoPagoId || null, creditoId: form.creditoId || null,
+        cuentaId: form.creditoId ? null : (form.cuentaId || null),
         totalPagos: form.totalPagos || null, fechaPagoProgramada: form.fechaPagoProgramada || null,
         estatus: form.estatus, notas: form.notas || null, source: 'dashboard',
         presupuestoId: form.presupuestoId || null,
@@ -1019,7 +1032,7 @@ export default function TransaccionesPage() {
   }
 
   const hayFiltros = tipos.length > 0 || categoriaIds.length > 0 || userIds.length > 0 || estatuses.length > 0
-    || metodoPagoIds.length > 0 || !!asignacion || !!busqueda
+    || metodoPagoIds.length > 0 || cuentaIds.length > 0 || !!asignacion || !!busqueda
     || !!montoRango.min || !!montoRango.max || !!fechaRango.desde || !!fechaRango.hasta
 
   function limpiarFiltros() {
@@ -1100,6 +1113,11 @@ export default function TransaccionesPage() {
           <FilterChip value={metodoPagoIds[0] ?? ''} resumen={resumenDe(metodoPagoIds, opcionesFiltroMetodo)}
             onChange={v => { setMetodoPagoIds(v ? [v] : []); setPage(1) }} onClear={() => { setMetodoPagoIds([]); setPage(1) }} placeholder="Método de pago">
             {opcionesFiltroMetodo.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </FilterChip>
+          <FilterChip value={cuentaIds[0] ?? ''} resumen={cuentaIds[0] === 'none' ? 'Sin cuenta' : (cuentas.find(c => c.id.toString() === cuentaIds[0])?.nombre ?? '')}
+            onChange={v => { setCuentaIds(v ? [v] : []); setPage(1) }} onClear={() => { setCuentaIds([]); setPage(1) }} placeholder="Cuenta">
+            <option value="none">Sin cuenta</option>
+            {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
           </FilterChip>
           <FilterChip value={estatuses[0] ?? ''} resumen={resumenDe(estatuses, OPCIONES_ESTATUS)}
             onChange={v => { setEstatuses(v ? [v] : []); setPage(1) }} onClear={() => { setEstatuses([]); setPage(1) }} placeholder="Estatus">
@@ -1476,6 +1494,9 @@ export default function TransaccionesPage() {
                           >
                             <span>{tx.metodoPago?.nombre ?? '—'}</span>
                           </InlineSelectCell>
+                          {(tx.cuenta || tx.credito) && (
+                            <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">{tx.credito ? `Tarjeta: ${tx.credito.nombre}` : tx.cuenta?.nombre}</p>
+                          )}
                         </td>
                       )}
                       {colVisible.has('tipo') && (
@@ -1587,6 +1608,9 @@ export default function TransaccionesPage() {
                 {detailTx.metodoPago && (
                   <DetailRow icon={<CreditCard size={16} />} label="Método de pago" value={detailTx.metodoPago.nombre} />
                 )}
+                <DetailRow icon={<Wallet size={16} />} label="Salió de" value={
+                  detailTx.credito ? `Tarjeta: ${detailTx.credito.nombre}` : (detailTx.cuenta?.nombre ?? 'Sin cuenta')
+                } />
                 <DetailRow icon={<Wallet size={16} />} label="Tipo" value={
                   <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                     detailTx.tipo === 'Ingreso' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : detailTx.tipo === 'Ahorro' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400' : 'bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400'
@@ -1783,6 +1807,16 @@ export default function TransaccionesPage() {
               </select>
             </div>
           </div>
+
+          {!isCredito && (
+            <div>
+              <Label htmlFor="tx-cuenta">Cuenta de la que salió</Label>
+              <select id="tx-cuenta" value={form.cuentaId} onChange={e => setForm(f => ({ ...f, cuentaId: e.target.value }))} className={fieldClass()}>
+                <option value="">Sin cuenta</option>
+                {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </select>
+            </div>
+          )}
 
           {isCredito && (
             <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50 dark:bg-indigo-950/20 p-4 space-y-4">
