@@ -64,6 +64,8 @@ const entrenamiento = require('./entrenamiento')
 const entrenamientoPalabras = require('./entrenamientoPalabras')
 const resumenDiario = require('./resumenDiario')
 const { lineasPara } = require('./sugerenciaLinea')
+const cuentaGasto = require('./cuentaGasto')
+const cuentas = cuentaGasto.crear(prisma)
 const financeAgent = require('./financeAgent')
 const miloAcciones = require('./miloAcciones')
 const miloPlanes = require('./miloPlanes')
@@ -94,6 +96,7 @@ const {
   correctTransactionCategory,
   createBudgetLineForTransaction,
   unlinkTransaction,
+  assignAccount,
   findTransactionsByReference,
   describeRechazo,
 } = require('./budgetActions')
@@ -298,10 +301,68 @@ function formatTelegramConfirmation(parsed) {
     `$${parsed.monto}`,
     `📝 ${telegram.escapeMarkdown(parsed.descripcion)}`,
     `🏷️ ${parsed.categoria}`,
-    `💳 ${parsed.formaPago}`,
+    // Sin el "Efectivo" por omision: el metodo solo se muestra si alguien lo
+    // dijo. De donde salio el dinero lo dice el bloque de cuenta.
+    ...(parsed.formaPagoDeclarada ? [`💳 ${parsed.formaPagoDeclarada}`] : []),
     `📊 ${parsed.quincena} - ${parsed.clasificacion || ''}`,
     `✅ ${parsed.estatus}`,
   ].join('\n')
+}
+
+// Texto de "de donde salio" para un destino ya escrito (cuenta o tarjeta).
+function textoDestino(destino, origen) {
+  const nombre = telegram.escapeMarkdown(destino.nombre)
+  if (destino.tipo === 'credito') {
+    return `💳 Va a *${nombre}*${origen === 'habitual' ? ' _(tu habitual)_' : ''}. No descuenta de tus cuentas hasta que la pagues.`
+  }
+  return `🏦 Salió de *${nombre}*${origen === 'habitual' ? ' _(tu cuenta habitual)_' : ''}`
+}
+
+function aplicarDestino(txId, destino) {
+  return assignAccount(destino.tipo === 'credito'
+    ? { transaccionId: txId, creditoId: destino.id }
+    : { transaccionId: txId, cuentaId: destino.id })
+}
+
+// Menu de cuentas de un movimiento. Con `editarMessageId` reusa el mensaje del
+// menu (viene de `cm:<tx>:1`); si no, manda uno nuevo para no pisar el mensaje
+// del gasto, que trae los botones de linea.
+async function mandarMenuCuentas(chatId, tx, { editarMessageId = null } = {}) {
+  const ops = await cuentas.opciones()
+  const texto = `❓ ¿De qué cuenta salió *${telegram.escapeMarkdown(tx.descripcion)}* ($${Number(tx.monto)})?`
+  const buttons = cuentaGasto.botones(tx.id, ops)
+  if (editarMessageId) return telegram.editMessageText(chatId, editarMessageId, texto, { buttons })
+  return telegram.sendTelegramMessage(chatId, texto, null, { buttons })
+}
+
+// Botones `cu:` (cuenta), `ck:` (tarjeta) y `cm:` (abrir el menu). Entrada no
+// confiable: assignAccount valida todo contra la base.
+async function handleCuentaCallback(callback, accion, txId, arg) {
+  if (accion === 'cm') {
+    const id = Number(txId)
+    const tx = Number.isInteger(id) ? await prisma.transaccion.findUnique({ where: { id } }) : null
+    if (!tx) {
+      await telegram.sendTelegramMessage(callback.chatId, describeRechazo('TX_NO_EXISTE'))
+      return
+    }
+    await mandarMenuCuentas(callback.chatId, tx, { editarMessageId: arg === '1' ? callback.messageId : null })
+    return
+  }
+  const r = await assignAccount(accion === 'ck'
+    ? { transaccionId: txId, creditoId: arg }
+    : { transaccionId: txId, cuentaId: arg })
+  if (!r.ok) {
+    await telegram.editMessageText(callback.chatId, callback.messageId, describeRechazo(r.reason))
+    return
+  }
+  const cambiar = [[{ text: '✏️ Cambiar cuenta', callback_data: `cm:${Number(txId)}:1` }]]
+  let texto
+  if (r.credito) texto = textoDestino({ tipo: 'credito', nombre: r.credito.nombre })
+  else if (r.cuenta) texto = textoDestino({ tipo: 'cuenta', nombre: r.cuenta.nombre })
+  else texto = 'Quedó sin cuenta.'
+  if (r.yaEstaba) texto = `Ya estaba así. ${texto}`
+  await telegram.editMessageText(callback.chatId, callback.messageId, texto, { buttons: cambiar })
+  console.log(`TELEGRAM_CUENTA: tx=${txId}; cuenta=${r.cuenta?.id ?? '-'}; credito=${r.credito?.id ?? '-'}; yaEstaba=${r.yaEstaba}`)
 }
 
 // Etiqueta de un boton de linea. Vive aparte para que los tests puedan fijarla
@@ -1337,6 +1398,11 @@ async function handleBudgetCallback(callback) {
       return
     }
 
+    if (cuentaGasto.ACCIONES.has(accion)) {
+      await handleCuentaCallback(callback, accion, txId, arg)
+      return
+    }
+
     if (accion === 'pn') {
       const result = await unlinkTransaction({ transaccionId: txId })
       if (!result.ok) {
@@ -1569,7 +1635,9 @@ async function registrarGastoTelegram(message, user, senderName, expenseData) {
   }
 
   let categoria = await db.findCategoria(parsed.categoria)
-  const metodoPago = await db.findMetodoPago(parsed.formaPago)
+  // Solo el metodo que el texto DECLARA: en Telegram ya no se anota
+  // "Efectivo" por omision (ver src/cuentaGasto.js).
+  const metodoPago = parsed.formaPagoDeclarada ? await db.findMetodoPago(parsed.formaPagoDeclarada) : null
   const quincena = await db.findQuincenaByCodigo(parsed.quincena)
 
   // El clasificador solo opina entre categorias de GASTO, y solo si las reglas
@@ -1673,10 +1741,43 @@ async function registrarGastoTelegram(message, user, senderName, expenseData) {
     }
   }
 
+  // DE QUE CUENTA SALIO (decision de Rene, 2026-12-15). Solo gastos. Si el
+  // mensaje la declara o la persona tiene una habitual, se escribe, se DICE
+  // cual quedo y hay boton para cambiarla. Si no, se pregunta en un mensaje
+  // aparte (para no pisar los botones de linea de este). El gasto ya esta
+  // guardado: si nadie contesta, queda sin cuenta. Un fallo aqui nunca tumba
+  // el registro del gasto.
+  let cuentaTexto = null
+  let preguntarCuenta = false
+  if (tx.tipo === 'Gasto') {
+    try {
+      const { destino, origen, opciones } = await cuentas.resolver({ texto: message.text, userId: user?.id ?? null })
+      const r = destino ? await aplicarDestino(tx.id, destino) : null
+      if (r?.ok) {
+        cuentaTexto = textoDestino(destino, origen)
+        buttons = [...(buttons || []), [{ text: '✏️ Cambiar cuenta', callback_data: `cm:${tx.id}:0` }]]
+        console.log(`TELEGRAM_CUENTA: tx=${tx.id}; origen=${origen}; ${destino.tipo}=${destino.id}`)
+      } else {
+        // Sin cuentas ni tarjetas dadas de alta no hay nada que ofrecer.
+        preguntarCuenta = opciones.cuentas.length + opciones.creditos.length > 0
+      }
+    } catch (error) {
+      console.error(`TELEGRAM_CUENTA_ERROR: tx=${tx.id}: ${error.message}`)
+    }
+  }
+
   let confirmation = formatTelegramConfirmation(parsed)
   if (lineaTexto) confirmation += `\n\n${lineaTexto}`
+  if (cuentaTexto) confirmation += `\n\n${cuentaTexto}`
 
   await telegram.sendTelegramMessage(message.chatId, confirmation, message.messageId, { buttons })
+  if (preguntarCuenta) {
+    try {
+      await mandarMenuCuentas(message.chatId, tx)
+    } catch (error) {
+      console.error(`TELEGRAM_CUENTA_ERROR: tx=${tx.id}: ${error.message}`)
+    }
+  }
   console.log(`Telegram transaction saved: ${tx.id}; chat=${message.chatId}; budget=${enlazada ? sugeridaId : 'none'}; sugerida=${sugeridaId ?? '-'}`)
   return tx
 }

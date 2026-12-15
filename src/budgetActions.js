@@ -55,6 +55,10 @@ const RECHAZO = {
   // alinear. Solo lo usa alignTransactionCategory.
   NO_ENLAZADA: 'NO_ENLAZADA',
   CATEGORIA_NO_EXISTE: 'CATEGORIA_NO_EXISTE',
+  // assignAccount: la cuenta o tarjeta no existe o esta inactiva.
+  CUENTA_NO_EXISTE: 'CUENTA_NO_EXISTE',
+  // assignAccount: compra a meses, sus pagos apuntan a la tarjeta actual.
+  CON_PAGOS_PROGRAMADOS: 'CON_PAGOS_PROGRAMADOS',
   // Solo correctTransactionCategory: el movimiento ya cuelga de una linea, y
   // cambiarle la categoria por fuera la dejaria cruzada sin preguntar.
   YA_ENLAZADA: 'YA_ENLAZADA',
@@ -342,6 +346,63 @@ async function unlinkTransaction({ transaccionId }) {
   return { ok: true, yaEstaba: false }
 }
 
+// De que cuenta (o con que tarjeta) salio un movimiento. Es la escritura de
+// los botones `cu:` / `ck:` y de la cuenta declarada o habitual (ver
+// src/cuentaGasto.js).
+//
+// `callback_data` es entrada NO CONFIABLE: todo se verifica contra la base.
+// Reglas (las mismas de dashboard/src/lib/validar-cuenta-movimiento.ts):
+//   - cuenta O tarjeta, nunca las dos: elegir una suelta la otra.
+//   - una compra con pagos programados (meses) no se re-liga desde aqui: sus
+//     pagos seguirian apuntando a la tarjeta anterior.
+//   - cuentaId 0 / null = dejar sin cuenta.
+// Con cuenta, el metodo generico (metodo_pago_id) sigue al tipo de la cuenta,
+// para que el dato viejo no contradiga al nuevo. Idempotente: el segundo
+// toque responde yaEstaba.
+const METODO_POR_TIPO_CUENTA = { Efectivo: 'Efectivo', Debito: 'Debito', Vales: 'Vales' }
+
+async function assignAccount({ transaccionId, cuentaId = null, creditoId = null }) {
+  const txId = Number(transaccionId)
+  if (!Number.isInteger(txId)) return { ok: false, reason: RECHAZO.TX_NO_EXISTE }
+  const cId = cuentaId == null || Number(cuentaId) === 0 ? null : Number(cuentaId)
+  const kId = creditoId == null || Number(creditoId) === 0 ? null : Number(creditoId)
+  if ((cId != null && !Number.isInteger(cId)) || (kId != null && !Number.isInteger(kId)) || (cId != null && kId != null)) {
+    return { ok: false, reason: RECHAZO.CUENTA_NO_EXISTE }
+  }
+
+  const tx = await prisma.transaccion.findUnique({ where: { id: txId } })
+  if (!tx) return { ok: false, reason: RECHAZO.TX_NO_EXISTE }
+
+  let cuenta = null
+  let credito = null
+  if (cId != null) {
+    cuenta = await prisma.cuenta.findUnique({ where: { id: cId } })
+    if (!cuenta || cuenta.activo === false) return { ok: false, reason: RECHAZO.CUENTA_NO_EXISTE }
+  }
+  if (kId != null) {
+    credito = await prisma.credito.findUnique({ where: { id: kId } })
+    if (!credito || credito.activo === false) return { ok: false, reason: RECHAZO.CUENTA_NO_EXISTE }
+  }
+
+  if ((tx.cuentaId ?? null) === cId && (tx.creditoId ?? null) === kId) {
+    return { ok: true, yaEstaba: true, cuenta, credito }
+  }
+
+  if ((tx.creditoId ?? null) !== kId) {
+    const pagos = await prisma.creditoPago.count({ where: { transaccionId: txId } })
+    if (pagos > 0) return { ok: false, reason: RECHAZO.CON_PAGOS_PROGRAMADOS }
+  }
+
+  const data = { cuentaId: cId, creditoId: kId }
+  const nombreMetodo = credito ? 'Credito' : cuenta ? METODO_POR_TIPO_CUENTA[cuenta.tipo] : null
+  if (nombreMetodo) {
+    const metodo = await prisma.metodoPago.findFirst({ where: { nombre: nombreMetodo } })
+    if (metodo) data.metodoPagoId = metodo.id
+  }
+  await prisma.transaccion.update({ where: { id: txId }, data })
+  return { ok: true, yaEstaba: false, cuenta, credito }
+}
+
 // Busca los gastos a los que puede referirse una frase como "el de suerox".
 //
 // Acotado a la quincena activa y a `tipo: 'Gasto'`, y ordenado por fecha
@@ -391,6 +452,10 @@ function describeRechazo(reason) {
       return 'Ese movimiento ya no está en esa línea.'
     case RECHAZO.CATEGORIA_NO_EXISTE:
       return 'Esa categoría ya no existe.'
+    case RECHAZO.CUENTA_NO_EXISTE:
+      return 'Esa cuenta o tarjeta ya no existe o está inactiva.'
+    case RECHAZO.CON_PAGOS_PROGRAMADOS:
+      return 'Ese movimiento es una compra a meses con pagos programados. Su tarjeta se cambia desde el dashboard.'
     case RECHAZO.YA_ENLAZADA:
       return 'Ese movimiento ya tiene línea de presupuesto. Cámbiale la categoría desde el dashboard.'
     default:
@@ -405,6 +470,7 @@ module.exports = {
   correctTransactionCategory,
   createBudgetLineForTransaction,
   unlinkTransaction,
+  assignAccount,
   findTransactionsByReference,
   describeRechazo,
   RECHAZO,

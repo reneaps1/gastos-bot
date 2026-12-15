@@ -52,6 +52,11 @@ const categorias = [
 const catPorNombre = nombre => categorias.find(c => c.nombre === nombre)
 const quincenas = [{ id: 1, codigo: 'QTEST', tipo: 'QUINCENAL', fechaInicio: inicioRango, fechaFin: finRango }]
 
+const cuentasTabla = []
+const creditosTabla = []
+const creditoPagosTabla = []
+const metodosTabla = [{ id: 11, nombre: 'Efectivo' }, { id: 12, nombre: 'Debito' }, { id: 13, nombre: 'Vales' }, { id: 14, nombre: 'Credito' }]
+
 const fakeDb = {
   findUserByPhone: async () => null,
   findUserByName: async () => null,
@@ -225,6 +230,14 @@ const fakePrisma = {
           .slice(0, take ?? Infinity)
           .map(t => ({ ...t, categoria: categorias.find(c => c.id === t.categoriaId) || null }))
       }
+      // La firma de la cuenta habitual (src/cuentaGasto.js): los ultimos
+      // gastos de una persona que ya tienen cuenta o tarjeta.
+      if (Array.isArray(where?.OR) && where?.userId !== undefined) {
+        return creadas
+          .filter(t => t.userId === where.userId && t.tipo === 'Gasto' && (t.cuentaId != null || t.creditoId != null))
+          .sort((a, b) => b.id - a.id)
+          .slice(0, take ?? Infinity)
+      }
       const texto = where?.descripcion?.contains
       if (!texto) return []
       return creadas.filter(t =>
@@ -285,6 +298,23 @@ const fakePrisma = {
       presupuestos.push(fila)
       return fila
     },
+  },
+  // Cuentas y tarjetas (src/cuentaGasto.js). Arrancan VACIAS a proposito: sin
+  // nada que ofrecer el bot no pregunta la cuenta, y los casos anteriores a
+  // CU siguen contando un solo mensaje por gasto. Los casos CU las llenan.
+  cuenta: {
+    findMany: async ({ where } = {}) => cuentasTabla.filter(c => where?.activo === undefined || c.activo === where.activo),
+    findUnique: async ({ where }) => cuentasTabla.find(c => c.id === where.id) || null,
+  },
+  credito: {
+    findMany: async ({ where } = {}) => creditosTabla.filter(c => where?.activo === undefined || c.activo === where.activo),
+    findUnique: async ({ where }) => creditosTabla.find(c => c.id === where.id) || null,
+  },
+  creditoPago: {
+    count: async ({ where } = {}) => creditoPagosTabla.filter(p => p.transaccionId === where?.transaccionId).length,
+  },
+  metodoPago: {
+    findFirst: async ({ where } = {}) => metodosTabla.find(m => m.nombre === where?.nombre) || null,
   },
   categoria: {
     findUnique: async ({ where }) => categorias.find(c => c.id === where.id) || null,
@@ -1434,6 +1464,98 @@ async function main() {
   await post(textUpdate('45, refresco'))
   check('se registro', creadas.length === creadasHC4 + 1, creadas.length)
   memoriaMilo.olvidar(null)
+
+  // --- De que cuenta salio cada gasto (src/cuentaGasto.js) ---
+  cuentasTabla.push(
+    { id: 1, nombre: 'BBVA', tipo: 'Debito', activo: true, orden: 1 },
+    { id: 2, nombre: 'Banamex', tipo: 'Debito', activo: true, orden: 2 },
+    { id: 3, nombre: 'Efectivo', tipo: 'Efectivo', activo: true, orden: 3 },
+    { id: 4, nombre: 'Vieja', tipo: 'Debito', activo: false, orden: 4 },
+  )
+  creditosTabla.push({ id: 9, nombre: 'Tarjeta Nu', tipoCredito: 'Tarjeta', activo: true })
+
+  console.log('\n=== CU1: sin declarar cuenta, el gasto se guarda y Milo pregunta con botones ===')
+  let antesCU = enviados.length
+  await post(textUpdate('120, llantas'))
+  const txCU1 = creadas.at(-1)
+  check('el gasto se guardo sin cuenta', Number(txCU1?.monto) === 120 && txCU1.cuentaId == null && txCU1.creditoId == null, JSON.stringify(txCU1))
+  check('ya no anota "Efectivo" por omision', txCU1.metodoPagoId == null, txCU1.metodoPagoId)
+  check('mando el gasto y, aparte, la pregunta', enviados.length === antesCU + 2, enviados.length - antesCU)
+  const menuCU1 = enviados.at(-1)
+  const datosCU1 = (menuCU1.buttons || []).flat().map(b => b.callback_data)
+  check('la pregunta nombra el gasto', menuCU1.message.includes('De qué cuenta') && menuCU1.message.includes('llantas'), menuCU1.message)
+  check('ofrece cuentas activas, la tarjeta y "sin cuenta"', datosCU1.includes(`cu:${txCU1.id}:1`) && datosCU1.includes(`cu:${txCU1.id}:3`) && datosCU1.includes(`ck:${txCU1.id}:9`) && datosCU1.includes(`cu:${txCU1.id}:0`), JSON.stringify(datosCU1))
+  check('no ofrece la cuenta inactiva', !datosCU1.includes(`cu:${txCU1.id}:4`), JSON.stringify(datosCU1))
+  check('callback_data cabe en 64 bytes', datosCU1.every(d => Buffer.byteLength(d) <= 64), JSON.stringify(datosCU1))
+
+  console.log('\n=== CU2: el toque escribe la cuenta; el segundo toque no escribe dos veces ===')
+  let antesEsc = escrituras.length
+  await post(callbackUpdate(`cu:${txCU1.id}:1`))
+  check('quedo en BBVA', txCU1.cuentaId === 1 && txCU1.creditoId == null, JSON.stringify(txCU1))
+  check('el metodo sigue al tipo de la cuenta (Debito)', txCU1.metodoPagoId === 12, txCU1.metodoPagoId)
+  check('el mensaje dice de donde salio y deja cambiarla', editados.at(-1).message.includes('BBVA') && (editados.at(-1).buttons || []).flat().some(b => b.callback_data === `cm:${txCU1.id}:1`), JSON.stringify(editados.at(-1)))
+  antesEsc = escrituras.length
+  await post(callbackUpdate(`cu:${txCU1.id}:1`))
+  check('segundo toque: no escribe', escrituras.length === antesEsc, escrituras.length - antesEsc)
+  check('y lo dice', editados.at(-1).message.includes('Ya estaba'), editados.at(-1).message)
+
+  console.log('\n=== CU3: callback_data no es confiable ===')
+  antesEsc = escrituras.length
+  await post(callbackUpdate(`cu:${txCU1.id}:999`))
+  check('cuenta inexistente: no escribe', escrituras.length === antesEsc && txCU1.cuentaId === 1, JSON.stringify(txCU1))
+  await post(callbackUpdate(`cu:${txCU1.id}:4`))
+  check('cuenta inactiva: no escribe', escrituras.length === antesEsc && txCU1.cuentaId === 1, JSON.stringify(txCU1))
+  await post(callbackUpdate('cu:999999:1'))
+  check('movimiento inexistente: no escribe y lo dice', escrituras.length === antesEsc && editados.at(-1).message.includes('ya no existe'), editados.at(-1).message)
+  const antesAjeno = editados.length
+  await post(callbackUpdate(`cu:${txCU1.id}:2`, CHAT_AJENO))
+  check('chat fuera de la lista blanca: no pasa', txCU1.cuentaId === 1 && editados.length === antesAjeno, JSON.stringify(txCU1))
+
+  console.log('\n=== CU4: tarjeta: se liga al credito y suelta la cuenta ===')
+  await post(callbackUpdate(`ck:${txCU1.id}:9`))
+  check('quedo en la tarjeta, sin cuenta', txCU1.creditoId === 9 && txCU1.cuentaId == null, JSON.stringify(txCU1))
+  check('metodo = Credito', txCU1.metodoPagoId === 14, txCU1.metodoPagoId)
+  check('avisa que no descuenta de las cuentas', editados.at(-1).message.includes('Tarjeta Nu') && editados.at(-1).message.includes('No descuenta'), editados.at(-1).message)
+  creditoPagosTabla.push({ transaccionId: txCU1.id })
+  antesEsc = escrituras.length
+  await post(callbackUpdate(`cu:${txCU1.id}:1`))
+  check('compra con pagos programados: no se re-liga desde el bot', escrituras.length === antesEsc && txCU1.creditoId === 9, JSON.stringify(txCU1))
+  creditoPagosTabla.length = 0
+
+  console.log('\n=== CU5: la cuenta declarada en el mensaje se escribe sin preguntar ===')
+  antesCU = enviados.length
+  await post(textUpdate('200, super bbva'))
+  const txCU5 = creadas.at(-1)
+  check('quedo en BBVA', txCU5.cuentaId === 1, JSON.stringify(txCU5))
+  check('un solo mensaje, sin pregunta', enviados.length === antesCU + 1, enviados.length - antesCU)
+  check('dice de donde salio y trae "Cambiar cuenta"', enviados.at(-1).message.includes('Salió de *BBVA*') && (enviados.at(-1).buttons || []).flat().some(b => b.callback_data === `cm:${txCU5.id}:0`), enviados.at(-1).message)
+  await post(textUpdate('640, pan con la nu'))
+  check('"con la nu" va a la tarjeta', creadas.at(-1).creditoId === 9 && creadas.at(-1).cuentaId == null, JSON.stringify(creadas.at(-1)))
+  antesCU = enviados.length
+  await post(callbackUpdate(`cm:${txCU5.id}:0`))
+  check('"Cambiar cuenta" manda el menu en un mensaje NUEVO (no pisa los botones de linea)', enviados.length === antesCU + 1 && (enviados.at(-1).buttons || []).flat().some(b => b.callback_data === `cu:${txCU5.id}:2`), JSON.stringify(enviados.at(-1)))
+
+  console.log('\n=== CU6: cuenta habitual: se usa, se dice y se puede cambiar ===')
+  const userRene = { id: 5, nombre: 'Rene' }
+  const findUserOriginal = fakeDb.findUserByName
+  fakeDb.findUserByName = async () => userRene
+  // 5 gastos de Rene en Efectivo: todavia NO alcanza (hacen falta 6 de 8).
+  for (let i = 0; i < 5; i++) creadas.push({ id: nextTxId++, tipo: 'Gasto', userId: 5, cuentaId: 3, creditoId: null, monto: 10, descripcion: 'x', quincenaId: 1, categoriaId: 7 })
+  antesCU = enviados.length
+  await post(textUpdate('35, tacos'))
+  check('con 5 de 8 todavia pregunta', creadas.at(-1).cuentaId == null && enviados.length === antesCU + 2, JSON.stringify(creadas.at(-1)))
+  creadas.at(-1).cuentaId = 3
+  antesCU = enviados.length
+  await post(textUpdate('85, oxxo'))
+  const txCU6 = creadas.at(-1)
+  check('con 6 de 8 usa la habitual', txCU6.cuentaId === 3, JSON.stringify(txCU6))
+  check('sin pregunta aparte', enviados.length === antesCU + 1, enviados.length - antesCU)
+  check('dice que es la habitual y trae "Cambiar cuenta"', enviados.at(-1).message.includes('Efectivo') && enviados.at(-1).message.includes('habitual') && (enviados.at(-1).buttons || []).flat().some(b => b.callback_data === `cm:${txCU6.id}:0`), enviados.at(-1).message)
+  await post(textUpdate('90, tortillas banamex'))
+  check('lo declarado le gana a lo habitual', creadas.at(-1).cuentaId === 2, JSON.stringify(creadas.at(-1)))
+  fakeDb.findUserByName = findUserOriginal
+  cuentasTabla.length = 0
+  creditosTabla.length = 0
 
   console.log(`\n${pass} pasaron, ${fail} fallaron`)
   process.exit(fail > 0 ? 1 : 0)
