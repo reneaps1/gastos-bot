@@ -65,6 +65,9 @@ const fakePrisma = {
   },
   categoria: { findMany: async () => [{ id: 3, nombre: 'Familia', tipo: 'Gasto', activo: true }] },
   quincena: { findFirst: async () => ({ id: 39, codigo: 'Q39' }) },
+  // De que cuenta salio (caso B2).
+  cuenta: { findMany: async () => [{ id: 1, nombre: 'BBVA', tipo: 'Debito', activo: true }, { id: 2, nombre: 'Efectivo', tipo: 'Efectivo', activo: true }] },
+  credito: { findMany: async () => [{ id: 1, nombre: 'Coppel', tipoCredito: 'CreditoTienda', activo: true }] },
   miloAccion: {
     create: async ({ data }) => {
       const f = { id: nextAccion++, estado: 'pendiente', resultado: null, createdAt: new Date(), ...data, payload: comoJsonb(data.payload) }
@@ -158,6 +161,21 @@ async function main() {
   delete process.env.MILO_ADMINS
   const pWeb = await miloAcciones.proponer('transaccion.borrar', { id: 700 }, { chatId: 'web:abcdef12' })
   check('sin autor (web) no se restringe', (await miloAcciones.motivoParaNoConfirmar(pWeb.accionId, 'web:abcdef12', {})) === null)
+
+  console.log('\n=== B2: de que cuenta salio (account) ===')
+  const pCta = await miloAcciones.proponer('transaccion.registrar', { amount: 80, description: 'pan', category: 'Familia', date: HOY, account: 'bbva' }, { chatId: CHAT, userId: 1, autor: RENE })
+  const filaCta = acciones.find(a => a.id === pCta.accionId)
+  check('una cuenta por nombre queda en el payload y en el resumen', pCta.ok && filaCta?.payload?.cuentaId === 1 && filaCta.payload.creditoId === undefined && pCta.resumen.includes('Sale de: BBVA'), JSON.stringify(pCta))
+  const pTar = await miloAcciones.proponer('transaccion.registrar', { amount: 80, description: 'pan', category: 'Familia', date: HOY, account: 'Coppel' }, { chatId: CHAT, userId: 1, autor: RENE })
+  const filaTar = acciones.find(a => a.id === pTar.accionId)
+  check('una tarjeta va como credito, sin cuenta', pTar.ok && filaTar?.payload?.creditoId === 1 && filaTar.payload.cuentaId === undefined && pTar.resumen.includes('Con tarjeta: Coppel'), JSON.stringify(pTar))
+  const pNo = await miloAcciones.proponer('transaccion.registrar', { amount: 80, description: 'pan', category: 'Familia', date: HOY, account: 'Banorte' }, { chatId: CHAT, userId: 1, autor: RENE })
+  check('una cuenta que no existe se rechaza y lista las que hay', !pNo.ok && String(pNo.error).includes('BBVA') && String(pNo.error).includes('proponer_crear_cuenta'), JSON.stringify(pNo))
+  const pSin = await miloAcciones.proponer('transaccion.registrar', { amount: 80, description: 'pan', category: 'Familia', date: HOY }, { chatId: CHAT, userId: 1, autor: RENE })
+  check('sin account se propone igual, sin cuenta', pSin.ok && acciones.find(a => a.id === pSin.accionId)?.payload?.cuentaId === undefined, JSON.stringify(pSin))
+  const pEd = await miloAcciones.proponer('transaccion.editar', { id: 700, account: 'Efectivo' }, { chatId: CHAT, userId: 1, autor: RENE })
+  check('editar: solo manda la cuenta que cambia', pEd.ok && JSON.stringify(acciones.find(a => a.id === pEd.accionId)?.payload?.cambios) === JSON.stringify({ cuentaId: 2 }) && pEd.resumen.includes('sin cuenta → Efectivo'), JSON.stringify(pEd))
+  for (const p of [pCta, pTar, pSin, pEd]) await miloAcciones.cancelar({ accionId: p.accionId, chatId: CHAT, quien: { telegramUserId: RENE, esAdmin: true } })
 
   console.log('\n=== C: un reintento no duplica ===')
   const pReg = await miloAcciones.proponer('transaccion.registrar', { amount: 553, description: 'fruta de mercado', category: 'Familia', date: HOY }, { chatId: CHAT, userId: 1, autor: RENE })

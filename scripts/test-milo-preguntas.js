@@ -265,7 +265,10 @@ async function preguntar(text) {
   })
   for (let i = 0; i < 100 && enviados.length === antes; i++) await sleep(20)
   await sleep(20)
-  return enviados.at(-1)
+  // Tras registrar un gasto sin cuenta declarada, Milo manda APARTE la
+  // pregunta de cuenta (src/cuentaGasto.js). La respuesta es el mensaje anterior.
+  const esPreguntaDeCuenta = m => String(m?.message || '').includes('¿De qué cuenta salió')
+  return enviados.slice(antes).filter(m => !esPreguntaDeCuenta(m)).at(-1) ?? enviados.at(-1)
 }
 
 const creadas = () => fakePrisma._escrituras.filter(([tabla, op]) => tabla === 'transaccion' && op === 'create')
