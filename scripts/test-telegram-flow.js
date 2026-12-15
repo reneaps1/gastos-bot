@@ -1554,6 +1554,46 @@ async function main() {
   await post(textUpdate('90, tortillas banamex'))
   check('lo declarado le gana a lo habitual', creadas.at(-1).cuentaId === 2, JSON.stringify(creadas.at(-1)))
   fakeDb.findUserByName = findUserOriginal
+
+  console.log('\n=== CU7: al editar un gasto sin cuenta, tambien pregunta ===')
+  const nuevaTx = extra => fakePrisma.transaccion.create({ data: {
+    descripcion: 'rebanadas de pan', monto: 15, categoriaId: 7, quincenaId: 1,
+    fecha: new Date(), estatus: 'Pagado', presupuestoId: null, tipo: 'Gasto', cuentaId: null, creditoId: null, ...extra,
+  } })
+  const esPregunta = (m, tx) => Boolean(m?.message?.includes('De qué cuenta')) && (m.buttons || []).flat().some(b => b.callback_data === `cu:${tx.id}:1`)
+  const txCU7 = await nuevaTx()
+  const propCU7 = await miloAcciones.proponer('transaccion.editar', { id: txCU7.id, amount: 18 }, { chatId: CHAT_PERMITIDO })
+  antesCU = enviados.length
+  await post(callbackUpdate(`ax:${propCU7.accionId}`))
+  check('la edicion del agente se aplico', miloAccionesTabla.find(a => a.id === propCU7.accionId)?.estado === 'ejecutada', JSON.stringify(propCU7))
+  check('y pregunta la cuenta en un mensaje aparte', enviados.length === antesCU + 1 && esPregunta(enviados.at(-1), txCU7), JSON.stringify(enviados.at(-1)))
+
+  const txCU7b = await nuevaTx({ cuentaId: 1 })
+  const propCU7b = await miloAcciones.proponer('transaccion.editar', { id: txCU7b.id, amount: 18 }, { chatId: CHAT_PERMITIDO })
+  antesCU = enviados.length
+  await post(callbackUpdate(`ax:${propCU7b.accionId}`))
+  check('si ya tiene cuenta no pregunta', enviados.length === antesCU, enviados.length - antesCU)
+
+  const txCU7c = await nuevaTx()
+  const propCU7c = await miloAcciones.proponer('transaccion.borrar', { id: txCU7c.id }, { chatId: CHAT_PERMITIDO })
+  antesCU = enviados.length
+  await post(callbackUpdate(`ax:${propCU7c.accionId}`))
+  check('borrar no pregunta', enviados.length === antesCU, enviados.length - antesCU)
+
+  const txCU7d = await nuevaTx({ categoriaId: txAmbiguo.categoriaId })
+  antesCU = enviados.length
+  await post(callbackUpdate(`pl:${txCU7d.id}:10`))
+  check('mover a una linea con el boton tambien pregunta', txCU7d.presupuestoId === 10 && enviados.length === antesCU + 1 && esPregunta(enviados.at(-1), txCU7d), JSON.stringify(enviados.at(-1)))
+  antesCU = enviados.length
+  await post(callbackUpdate(`pl:${txCU7d.id}:10`))
+  check('un segundo toque no vuelve a preguntar', enviados.length === antesCU, enviados.length - antesCU)
+
+  const txCU7e = await nuevaTx({ tipo: 'Ingreso' })
+  const propCU7e = await miloAcciones.proponer('transaccion.editar', { id: txCU7e.id, amount: 18 }, { chatId: CHAT_PERMITIDO })
+  antesCU = enviados.length
+  await post(callbackUpdate(`ax:${propCU7e.accionId}`))
+  check('un ingreso no pregunta', enviados.length === antesCU, enviados.length - antesCU)
+
   cuentasTabla.length = 0
   creditosTabla.length = 0
 
