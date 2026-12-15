@@ -97,5 +97,5 @@ export async function registrarAuditoria(
 /** Los campos de una transaccion que se auditan. */
 export const CAMPOS_TRANSACCION = [
   'fecha', 'quincenaId', 'userId', 'descripcion', 'categoriaId', 'tipo', 'direccion',
-  'apartadoId', 'monto', 'metodoPagoId', 'estatus', 'notas', 'presupuestoId',
+  'apartadoId', 'monto', 'metodoPagoId', 'cuentaId', 'creditoId', 'estatus', 'notas', 'presupuestoId',
 ] as const

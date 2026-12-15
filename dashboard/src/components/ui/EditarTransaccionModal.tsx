@@ -38,12 +38,13 @@ interface TransaccionDetalle {
   metodoPagoId: number | null
   creditoId?: number | null
   presupuestoId: number | null
+  cuentaId: number | null
   categoria: { nombre: string; tipo: string } | null
 }
 
 interface Form {
   fecha: string; descripcion: string; monto: string; categoriaId: string; quincenaId: string
-  metodoPagoId: string; userId: string; estatus: string; notas: string; presupuestoId: string
+  metodoPagoId: string; userId: string; estatus: string; notas: string; presupuestoId: string; cuentaId: string
 }
 
 function aForm(tx: TransaccionDetalle): Form {
@@ -52,6 +53,7 @@ function aForm(tx: TransaccionDetalle): Form {
     categoriaId: String(tx.categoriaId), quincenaId: String(tx.quincenaId),
     metodoPagoId: tx.metodoPagoId?.toString() ?? '', userId: tx.userId?.toString() ?? '',
     estatus: tx.estatus, notas: tx.notas ?? '', presupuestoId: tx.presupuestoId?.toString() ?? '',
+    cuentaId: tx.cuentaId?.toString() ?? '',
   }
 }
 
@@ -74,6 +76,7 @@ export function EditarTransaccionModal({ txId, onClose, onChanged }: Props) {
   const [categorias, setCategorias] = useState<CategoriaOpcion[]>([])
   const [metodos, setMetodos] = useState<Opcion[]>([])
   const [users, setUsers] = useState<Opcion[]>([])
+  const [cuentas, setCuentas] = useState<Opcion[]>([])
   const [quincenas, setQuincenas] = useState<QuincenaOpcion[]>([])
   const [lineas, setLineas] = useState<LineaOpcion[]>([])
   const [guardando, setGuardando] = useState(false)
@@ -85,8 +88,9 @@ export function EditarTransaccionModal({ txId, onClose, onChanged }: Props) {
     const json = (url: string) => fetch(url).then(r => { if (!r.ok) throw new Error(url); return r.json() })
     Promise.all([
       json(`/api/transacciones/${txId}`), json('/api/categorias'), json('/api/metodos-pago'),
-      json('/api/users'), json('/api/quincenas'),
-    ]).then(([t, c, m, u, q]) => {
+      json('/api/users'), json('/api/quincenas'), json('/api/cuentas?activo=true'),
+    ]).then(([t, c, m, u, q, cu]) => {
+      setCuentas(cu)
       if (cancelado) return
       setTx(t); setForm(aForm(t)); setCategorias(c); setMetodos(m); setUsers(u); setQuincenas(q)
     }).catch(() => { if (!cancelado) setError('No se pudo cargar el movimiento. Cierra e intenta de nuevo.') })
@@ -277,6 +281,13 @@ export function EditarTransaccionModal({ txId, onClose, onChanged }: Props) {
                 Al guardar, este movimiento dejará de contar en la línea desde la que lo abriste.
               </p>
             )}
+            <div>
+              <label htmlFor="etx-cuenta" className={etiqueta}>Cuenta de la que salió</label>
+              <select id="etx-cuenta" value={form.cuentaId} onChange={e => set('cuentaId', e.target.value)} className={campo}>
+                <option value="">Sin cuenta</option>
+                {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </select>
+            </div>
             <div>
               <label htmlFor="etx-notas" className={etiqueta}>Notas <span className="font-normal text-slate-400">(opcional)</span></label>
               <textarea id="etx-notas" rows={2} value={form.notas} onChange={e => set('notas', e.target.value)} className={campo} />

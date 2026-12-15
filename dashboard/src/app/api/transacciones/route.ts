@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { shiftMonth } from '@/lib/periodo'
 import { resolverTipoYDireccion } from '@/lib/transaccion-ahorro'
 import { validarEnlacePresupuesto } from '@/lib/validar-enlace-presupuesto'
+import { validarCuentaMovimiento } from '@/lib/validar-cuenta-movimiento'
 
 function addMonths(dateString: string, months: number) {
   return new Date(`${shiftMonth(dateString, months)}T00:00:00.000Z`)
@@ -77,6 +78,7 @@ export async function GET(request: Request) {
     const userIds = searchParams.getAll('userId').filter(Boolean)
     const estatuses = searchParams.getAll('estatus').filter(Boolean)
     const metodoPagoIds = searchParams.getAll('metodoPagoId').filter(Boolean)
+    const cuentaIds = searchParams.getAll('cuentaId').filter(Boolean)
     const montoMin = searchParams.get('montoMin')
     const montoMax = searchParams.get('montoMax')
     const page = parseInt(searchParams.get('page') ?? '1')
@@ -106,6 +108,7 @@ export async function GET(request: Request) {
       condicionCampo('userId', userIds, idOSinValor),
       condicionCampo('estatus', estatuses, v => v),
       condicionCampo('metodoPagoId', metodoPagoIds, idOSinValor),
+      condicionCampo('cuentaId', cuentaIds, idOSinValor),
     ].filter((c): c is object => c !== null)
     if (condiciones.length > 0) where.AND = condiciones
     const min = montoMin !== null && montoMin !== '' ? Number(montoMin) : NaN
@@ -129,7 +132,7 @@ export async function GET(request: Request) {
         orderBy: ordenDeLaLista(searchParams.get('sort'), searchParams.get('dir')),
         skip,
         take: limit,
-        include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true },
+        include: { categoria: true, user: true, quincena: true, metodoPago: true, presupuesto: true, cuenta: true, credito: { select: { id: true, nombre: true } } },
       }),
       prisma.transaccion.count({ where }),
       prisma.transaccion.groupBy({
@@ -184,7 +187,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { fecha, quincenaId, quincenaConsumoId, userId, descripcion, categoriaId, tipo, direccion, apartadoId, monto, metodoPagoId, creditoId, fechaPagoProgramada, totalPagos, estatus, notas, source, presupuestoId } = body
+    const { fecha, quincenaId, quincenaConsumoId, userId, descripcion, categoriaId, tipo, direccion, apartadoId, monto, metodoPagoId, creditoId, cuentaId, fechaPagoProgramada, totalPagos, estatus, notas, source, presupuestoId } = body
 
     if (!fecha || !quincenaId || !descripcion || !categoriaId || !tipo || monto === undefined) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
@@ -208,6 +211,11 @@ export async function POST(request: Request) {
 
     const parsedMonto = parseFloat(monto)
     const parsedCreditoId = creditoId ? parseInt(creditoId) : null
+    const parsedCuentaId = cuentaId ? parseInt(cuentaId) : null
+    const cuentaInvalida = await validarCuentaMovimiento(parsedCuentaId, parsedCreditoId)
+    if (cuentaInvalida) {
+      return NextResponse.json({ error: cuentaInvalida.error }, { status: 400 })
+    }
     const parsedTotalPagos = totalPagos ? parseInt(totalPagos) : (parsedCreditoId && fechaPagoProgramada ? 1 : null)
 
     if (parsedCreditoId && parsedTotalPagos && parsedTotalPagos > 0 && !fechaPagoProgramada) {
@@ -274,13 +282,14 @@ export async function POST(request: Request) {
           monto: parsedMonto,
           metodoPagoId: metodoPagoId ? parseInt(metodoPagoId) : null,
           creditoId: parsedCreditoId,
+          cuentaId: parsedCuentaId,
           presupuestoId: presupuestoId ? parseInt(presupuestoId) : null,
           fechaPagoProgramada: fechaPagoProgramada ? new Date(fechaPagoProgramada) : null,
           estatus: parsedCreditoId ? 'Pendiente' : (estatus ?? 'Pendiente'),
           notas,
           source: source ?? 'api',
         },
-        include: { categoria: true, user: true, quincena: true, presupuesto: true },
+        include: { categoria: true, user: true, quincena: true, presupuesto: true, cuenta: true },
       })
 
       await registrarAuditoria(tx, {
