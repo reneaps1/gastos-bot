@@ -1034,7 +1034,7 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
     console.error(`MILO_ACCION_SIN_MARCAR: id=${id} se aplico pero no se pudo marcar: ${error.message}`)
   }
   console.log(`MILO_ACCION_EJECUTADA: id=${id} tipo=${fila.tipo} por=${actor}`)
-  return { ok: true, texto: `✅ ${salida.mensaje}` }
+  return { ok: true, texto: `✅ ${salida.mensaje}`, tipo: fila.tipo, resultado: salida.resultado || null }
 }
 
 async function cancelar({ accionId, chatId, quien = {} }) {

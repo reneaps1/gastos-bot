@@ -335,6 +335,26 @@ async function mandarMenuCuentas(chatId, tx, { editarMessageId = null } = {}) {
   return telegram.sendTelegramMessage(chatId, texto, null, { buttons })
 }
 
+// Despues de editar un gasto (mover de linea, cambio confirmado del agente): si
+// sigue sin cuenta ni tarjeta, se pregunta en un mensaje aparte, igual que al
+// registrarlo. Nunca tumba la edicion: si algo falla aqui, solo se loguea.
+async function preguntarCuentaSiFalta(chatId, txId) {
+  try {
+    const id = Number(txId)
+    if (!Number.isInteger(id) || id <= 0) return false
+    const tx = await prisma.transaccion.findUnique({ where: { id } })
+    if (!tx || tx.tipo !== 'Gasto' || tx.cuentaId != null || tx.creditoId != null) return false
+    const ops = await cuentas.opciones()
+    if (ops.cuentas.length + ops.creditos.length === 0) return false
+    await mandarMenuCuentas(chatId, tx)
+    console.log(`TELEGRAM_CUENTA: tx=${id}; origen=pregunta-al-editar`)
+    return true
+  } catch (error) {
+    console.error(`TELEGRAM_CUENTA_ERROR: tx=${txId}: ${error.message}`)
+    return false
+  }
+}
+
 // Botones `cu:` (cuenta), `ck:` (tarjeta) y `cm:` (abrir el menu). Entrada no
 // confiable: assignAccount valida todo contra la base.
 async function handleCuentaCallback(callback, accion, txId, arg) {
@@ -1185,6 +1205,10 @@ async function aplicarAccion(callback, accionId, { user, quien, encabezado, tras
     // Si fallo (rechazo del dashboard), el mismo boton sirve para reintentar.
     { plain: true, ...(r.reintentable ? { buttons: botones } : {}) },
   )
+  // Un gasto registrado o editado por el agente que quedo sin cuenta: se pregunta.
+  if (r.ok && ['transaccion.registrar', 'transaccion.editar'].includes(r.tipo) && r.resultado?.transaccionId) {
+    await preguntarCuentaSiFalta(callback.chatId, r.resultado.transaccionId)
+  }
 }
 
 // ---- El dashboard dormido ---------------------------------------------------------
@@ -1608,6 +1632,7 @@ async function handleBudgetCallback(callback) {
     // `cruzado` mide en produccion algo que no se puede saber de otro modo: con
     // que frecuencia la linea que la gente elige es de otra categoria que la
     // que el parser adivino. Si sale alto, el parser es el que esta mal.
+    if (!result.yaEstaba) await preguntarCuentaSiFalta(callback.chatId, result.tx.id)
     console.log(`TELEGRAM_BUDGET_LINKED: tx=${txId}; linea=${arg}; cruzado=${result.cruzado}; categoria_movida=${Boolean(result.categoriaMovida)}; excedido=${result.status?.excedido || 0}`)
   } catch (error) {
     console.error('TELEGRAM_CALLBACK_ERROR:', error)

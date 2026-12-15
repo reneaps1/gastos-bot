@@ -407,6 +407,8 @@ Como decide el bot de Telegram (`src/cuentaGasto.js`, solo gastos):
 | No la nombra, pero 6 de los ultimos 8 gastos de esa persona fueron del mismo lugar | Usa esa (habitual), lo dice y deja cambiarla |
 | Ninguna de las dos | Manda la pregunta en un mensaje aparte con un boton por cuenta y tarjeta, mas "Sin cuenta" |
 
+La misma pregunta sale **al editar** un gasto que sigue sin cuenta ni tarjeta (`preguntarCuentaSiFalta` en `src/index.js`): al moverlo a una linea con el boton `pl:` y al confirmar una propuesta del agente que lo registra o lo edita (`ax:`). No sale si ya tiene cuenta, si es un ingreso, en un segundo toque, al borrar, ni al confirmar un plan completo (`px:`), para no mandar una pregunta por cada cambio. Un gasto al que se le contesto "Sin cuenta" se vuelve a preguntar en la siguiente edicion: no se guarda que ya se pregunto.
+
 "efectivo", "vales" o "debito" a secas solo resuelven si hay UNA cuenta activa de ese tipo. Las cuentas de tipo Inversion no se ofrecen. Una cuenta nueva (Milo las crea con `proponer_crear_cuenta`) aparece en los botones en el siguiente gasto: la lista se lee de la base cada vez.
 
 | Prefijo | Significado |
@@ -429,7 +431,7 @@ Dashboard: select "Cuenta de la que salio" en Transacciones y en la edicion desd
 
 **Liquidez estimada** (`dashboard/src/lib/liquidez-estimada.ts`, `GET /api/liquidez/estimado`): por cuenta, saldo del ultimo corte menos los gastos Pagados con esa cuenta desde ese corte (misma frontera que la conciliacion: despues del corte). Se ve bajo cada cuenta al capturar un corte, con la diferencia contra lo tecleado y el total de gasto sin cuenta que el estimado no explica. `get_liquidity` trae lo mismo (`estimatedNow`, `spentSinceCut`) y la propuesta de un corte marca la cuenta que se aleja $100 o mas. Es una referencia, no un saldo: solo conoce gastos; ingresos, traspasos, retiros y pagos de tarjeta no se rastrean por cuenta. Nunca escribe ni bloquea un corte.
 
-Pruebas: `scripts/test-cuenta-gasto.js`, casos CU1-CU6 de `scripts/test-telegram-flow.js`, B2 de `scripts/test-milo-endurecer.js` y L7 de `scripts/test-milo-liquidez.js`.
+Pruebas: `scripts/test-cuenta-gasto.js`, casos CU1-CU7 de `scripts/test-telegram-flow.js`, B2 de `scripts/test-milo-endurecer.js` y L7 de `scripts/test-milo-liquidez.js`.
 
 ### Mover un gasto ya registrado, en lenguaje natural
 
