@@ -1608,7 +1608,7 @@ export default function TransaccionesPage() {
                 {detailTx.metodoPago && (
                   <DetailRow icon={<CreditCard size={16} />} label="Método de pago" value={detailTx.metodoPago.nombre} />
                 )}
-                <DetailRow icon={<Wallet size={16} />} label="Salió de" value={
+                <DetailRow icon={<Wallet size={16} />} label={detailTx.tipo === 'Ingreso' ? 'Llegó a' : 'Salió de'} value={
                   detailTx.credito ? `Tarjeta: ${detailTx.credito.nombre}` : (detailTx.cuenta?.nombre ?? 'Sin cuenta')
                 } />
                 <DetailRow icon={<Wallet size={16} />} label="Tipo" value={
@@ -1808,9 +1808,9 @@ export default function TransaccionesPage() {
             </div>
           </div>
 
-          {!isCredito && (
+          {!isCredito && tipoDelForm !== 'Ahorro' && (
             <div>
-              <Label htmlFor="tx-cuenta">Cuenta de la que salió</Label>
+              <Label htmlFor="tx-cuenta">{tipoDelForm === 'Ingreso' ? 'Cuenta a la que llegó' : 'Cuenta de la que salió'}</Label>
               <select id="tx-cuenta" value={form.cuentaId} onChange={e => setForm(f => ({ ...f, cuentaId: e.target.value }))} className={fieldClass()}>
                 <option value="">Sin cuenta</option>
                 {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}

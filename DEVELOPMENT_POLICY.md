@@ -400,6 +400,7 @@ Objetivos:
 - Mejorar parser.
 - Asociar movimientos a usuario, categoría, concepto y método de pago.
 - Cada gasto puede llevar la cuenta de la que salio (`transacciones.cuenta_id`) o la tarjeta con la que se pago (`credito_id`), nunca las dos. En Telegram, si no se declara y no hay una cuenta habitual clara, Milo pregunta con botones; el gasto se guarda siempre. El saldo estimado por cuenta es una referencia frente al corte capturado, no un saldo automatico.
+- Un ingreso lleva la cuenta a la que llego (nunca una tarjeta) y el Ahorro no lleva cuenta. El saldo de una cuenta se calcula como ultimo corte + ingresos - gastos Pagados con esa cuenta desde el corte (pagina Saldos y `get_balances` de Milo). Traspasos, retiros y pagos de tarjeta no se rastrean: el siguiente corte corrige.
 
 Módulos recomendados:
 

@@ -125,21 +125,23 @@ function habitualDe(recientes = []) {
 
 function crear(prisma) {
   // Cuentas y tarjetas activas que se ofrecen como destino de un gasto.
-  async function opciones() {
+  async function opciones(tipo = 'Gasto') {
     const [cuentas, creditos] = await Promise.all([
       prisma.cuenta.findMany({ where: { activo: true }, orderBy: [{ orden: 'asc' }, { nombre: 'asc' }] }),
       prisma.credito.findMany({ where: { activo: true }, orderBy: { nombre: 'asc' } }),
     ])
     return {
       cuentas: cuentas.filter(c => !TIPOS_CUENTA_FUERA.has(c.tipo)),
-      creditos: creditos.filter(c => TIPOS_CREDITO_DE_PAGO.has(c.tipoCredito)),
+      creditos: tipo === 'Ingreso' ? [] : creditos.filter(c => TIPOS_CREDITO_DE_PAGO.has(c.tipoCredito)),
     }
   }
 
-  async function habitual(userId, { cuentas, creditos }) {
+  // La habitual se calcula por tipo: de donde SALEN los gastos de alguien no
+  // dice a donde LLEGAN sus ingresos.
+  async function habitual(userId, { cuentas, creditos }, tipo = 'Gasto') {
     if (!userId) return null
     const recientes = await prisma.transaccion.findMany({
-      where: { userId, tipo: 'Gasto', OR: [{ cuentaId: { not: null } }, { creditoId: { not: null } }] },
+      where: { userId, tipo, OR: [{ cuentaId: { not: null } }, { creditoId: { not: null } }] },
       orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
       take: HABITUAL_VENTANA,
       select: { cuentaId: true, creditoId: true },
@@ -156,11 +158,12 @@ function crear(prisma) {
    * Resuelve el destino de un gasto nuevo.
    * @returns {Promise<{destino:object|null, origen:'declarada'|'habitual'|null, opciones:object}>}
    */
-  async function resolver({ texto, userId }) {
-    const ops = await opciones()
+  async function resolver({ texto, userId, tipo = 'Gasto' }) {
+    // Un ingreso llega a una cuenta, nunca a una tarjeta.
+    const ops = await opciones(tipo)
     const declarado = detectarDestino(texto, ops.cuentas, ops.creditos)
     if (declarado) return { destino: declarado, origen: 'declarada', opciones: ops }
-    const h = await habitual(userId, ops)
+    const h = await habitual(userId, ops, tipo)
     if (h) return { destino: h, origen: 'habitual', opciones: ops }
     return { destino: null, origen: null, opciones: ops }
   }

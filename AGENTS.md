@@ -133,7 +133,8 @@ El proyecto esta en **Fase 8 / Fase 9**. Las fases pueden ejecutarse en paralelo
 | Bot centrado en la linea: la categoria sigue a la linea sin preguntar; entrenamiento solo de linea | cerrado (#130) | `assignLine` en `src/budgetActions.js`, `src/entrenamiento.js`, `src/sugerenciaLinea.js` |
 | Entrenamiento "Yo te escribo palabras" (menu de estilos, tabla `clasificador_ejemplos`) | cerrado (#131, #132, #133) | `src/entrenamientoPalabras.js`, migracion `20261102120000_clasificador_ejemplos` |
 | Con sugerida, el gasto se manda directo a la linea (boton para cambiarla) | en revision | `registrarGastoTelegram` en `src/index.js` |
-| De que cuenta salio cada gasto (Telegram y agente) + liquidez estimada por cuenta | en revision | `src/cuentaGasto.js`, `assignAccount` en `src/budgetActions.js`, `dashboard/src/lib/liquidez-estimada.ts`, migracion `20261215120000_transaccion_cuenta` |
+| De que cuenta salio cada gasto (Telegram y agente) + liquidez estimada por cuenta | cerrado (#158) | `src/cuentaGasto.js`, `assignAccount` en `src/budgetActions.js`, migracion `20261215120000_transaccion_cuenta` |
+| Vista de Saldos (corte + ingresos - gastos por cuenta), ingresos con cuenta y `get_balances` en Milo | en revision | `dashboard/src/app/saldos/`, `dashboard/src/lib/saldos.ts`, `GET /api/saldos`, `getBalances` en `src/miloTools.js` |
 | Milo agente con acciones confirmadas: el agente propone cambios (`proponer_*`) y el boton Confirmar los aplica via la API del dashboard. PR 1: movimientos (registrar, editar, borrar) | en revision | `src/miloAcciones.js`, `src/dashboardApi.js`, migracion `20261113120000_milo_acciones` |
 | Agente con acciones: cortes de liquidez (nuevo, corregir, borrar) | en revision | `liquidez.*` en `src/miloAcciones.js`, `scripts/test-milo-liquidez.js` |
 | Agente con acciones: presupuesto (incl. traspasos), deudas y creditos, cuentas y configuracion | cerrado (#150, #152, #153) | `src/miloAccionesPresupuesto.js`, `src/miloAccionesConfig.js`, `src/miloAccionesCierre.js`, `src/miloAccionesAhorroDeudas.js` |
@@ -429,9 +430,17 @@ Agente: `account` en `proponer_registrar_movimiento` y `proponer_editar_movimien
 
 Dashboard: select "Cuenta de la que salio" en Transacciones y en la edicion desde el detalle de una linea, filtro "Cuenta" (incluye "Sin cuenta") y `cuentaId`/`creditoId` en `audit_log`.
 
-**Liquidez estimada** (`dashboard/src/lib/liquidez-estimada.ts`, `GET /api/liquidez/estimado`): por cuenta, saldo del ultimo corte menos los gastos Pagados con esa cuenta desde ese corte (misma frontera que la conciliacion: despues del corte). Se ve bajo cada cuenta al capturar un corte, con la diferencia contra lo tecleado y el total de gasto sin cuenta que el estimado no explica. `get_liquidity` trae lo mismo (`estimatedNow`, `spentSinceCut`) y la propuesta de un corte marca la cuenta que se aleja $100 o mas. Es una referencia, no un saldo: solo conoce gastos; ingresos, traspasos, retiros y pagos de tarjeta no se rastrean por cuenta. Nunca escribe ni bloquea un corte.
+**Saldos: cuanto hay en cada cuenta (2026-12-16).** Decision de Rene: saldo = ultimo corte + ingresos - gastos de esa cuenta, visible en el dashboard y con Milo, con los mismos numeros.
 
-Pruebas: `scripts/test-cuenta-gasto.js`, casos CU1-CU7 de `scripts/test-telegram-flow.js`, B2 de `scripts/test-milo-endurecer.js` y L7 de `scripts/test-milo-liquidez.js`.
+- **Un ingreso tambien lleva cuenta**: a la que LLEGO. Telegram la resuelve igual que en un gasto (declarada, habitual de los ingresos de esa persona, o pregunta "¿A que cuenta llego?"), sin ofrecer tarjetas. Un ingreso con tarjeta y un Ahorro con cuenta se rechazan en `assignAccount`, en `miloAcciones` y en la API (`validar-cuenta-movimiento.ts`).
+- **El calculo** vive en `dashboard/src/lib/saldos.ts` (antes `liquidez-estimada.ts`): por cuenta, saldo del ultimo corte + ingresos Pagados - gastos Pagados con esa cuenta, con fecha posterior al corte (misma frontera que la conciliacion). Lo pendiente, el Ahorro y lo pagado con tarjeta no entran. El bot repite la regla en `estimadoDesdeCorte` de `src/miloTools.js`: si cambia en un lado, cambia en el otro.
+- **Pagina `/saldos`** (`GET /api/saldos`): En cuentas, Falta por pagar de la quincena activa y Libre; una tarjeta por cuenta que abre sus movimientos desde el corte (editables ahi mismo); lo que se debe en tarjetas (`dashboard/src/lib/saldo-credito.ts`, el mismo calculo de Creditos, mas las compras ligadas sin pago programado) y el neto; aviso de movimientos sin cuenta y de un corte con mas de 7 dias.
+- **Milo**: `get_balances { account? }` para "cuanto tengo" / "cuanto hay en BBVA". "Cuanto me queda" sigue siendo `get_money_status`. Tiene plantilla de respaldo. Lo que se debe en tarjetas lo lee de `list_credits`.
+- `GET /api/liquidez/estimado` y `get_liquidity` (`estimatedNow`, `spentSinceCut`, `receivedSinceCut`) usan lo mismo: el estimado bajo cada cuenta al capturar un corte ya suma ingresos, y la propuesta de un corte marca la cuenta que se aleja $100 o mas.
+- **Es un calculo, no el saldo del banco**, y la pantalla lo dice: no ve traspasos entre cuentas, retiros de cajero, ahorro ni pagos de tarjeta. El siguiente corte vuelve a poner el saldo real. Nunca escribe ni bloquea un corte.
+- El dia se toma en hora de Mexico (`getMexicoDateString`), no del reloj UTC: de 6 pm a medianoche la edad del corte y la quincena activa salian corridas un dia.
+
+Pruebas: `scripts/test-cuenta-gasto.js`, casos CU1-CU8 de `scripts/test-telegram-flow.js`, B2 de `scripts/test-milo-endurecer.js` y L7-L8 de `scripts/test-milo-liquidez.js`.
 
 ### Mover un gasto ya registrado, en lenguaje natural
 

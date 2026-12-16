@@ -737,35 +737,106 @@ async function getLiquidity(args = {}) {
     periodPaymentsAtCut: Number(snapshot.pagosQuincena),
     actualExpensesAtCut: num(snapshot.gastosReales),
     forecastExpensesAtCut: num(snapshot.gastosPronosticados),
-    accounts: accounts.map(a => ({ ...a, ...(estimado.porCuenta.get(a.account) || { spentSinceCut: 0, estimatedNow: a.amount }) })),
+    accounts: accounts.map(a => ({ ...a, ...(estimado.porCuenta.get(a.account) || { spentSinceCut: 0, receivedSinceCut: 0, estimatedNow: a.amount }) })),
     spentWithoutAccountSinceCut: estimado.sinCuenta,
+    incomeWithoutAccountSinceCut: estimado.ingresosSinCuenta,
     spentWithCardSinceCut: estimado.conTarjeta,
-    estimateNote: 'estimatedNow = saldo del corte menos los gastos pagados con esa cuenta desde el corte. Solo conoce gastos: no ingresos, traspasos, retiros ni pagos de tarjeta. Es una referencia, NO un saldo: dilo así. spentWithoutAccountSinceCut es gasto que el estimado no explica.',
+    estimateNote: 'estimatedNow = saldo del corte + ingresos − gastos pagados con esa cuenta desde el corte. No conoce traspasos, retiros ni pagos de tarjeta. Es una referencia, NO un saldo: dilo así. spentWithoutAccountSinceCut es gasto que el estimado no explica.',
     note: 'cash es el saldo real del último corte. remainingToPay es el por pagar EN VIVO; los campos *AtCut son lo que se guardó al capturar el corte. Para "cuánto me queda" usa get_money_status.',
   }
 }
 
-// Gasto pagado por cuenta desde un corte. La misma cuenta que hace el
-// dashboard en lib/liquidez-estimada.ts (misma frontera: despues del corte).
+// Saldo calculado por cuenta desde un corte: lo capturado + ingresos - gastos
+// pagados con esa cuenta. La misma cuenta que hace el dashboard en
+// dashboard/src/lib/saldos.ts (misma frontera: despues del corte; solo Pagado;
+// el Ahorro no entra). Si cambias la regla aqui, cambiala alla.
 async function estimadoDesdeCorte(snapshot) {
-  const where = { tipo: 'Gasto', estatus: 'Pagado', fecha: { gt: snapshot.fechaCorte } }
+  const where = { estatus: 'Pagado', fecha: { gt: snapshot.fechaCorte } }
   const [filas, tarjeta] = await Promise.all([
-    prisma.transaccion.groupBy({ by: ['cuentaId'], where: { ...where, creditoId: null }, _sum: { monto: true } }),
-    prisma.transaccion.aggregate({ where: { ...where, creditoId: { not: null } }, _sum: { monto: true } }),
+    prisma.transaccion.groupBy({
+      by: ['cuentaId', 'tipo'],
+      where: { ...where, tipo: { in: ['Gasto', 'Ingreso'] }, creditoId: null },
+      _sum: { monto: true },
+    }),
+    prisma.transaccion.aggregate({ where: { ...where, tipo: 'Gasto', creditoId: { not: null } }, _sum: { monto: true } }),
   ])
-  const gasto = new Map(filas.map(f => [f.cuentaId, Number(f._sum.monto || 0)]))
+  const suma = (cuentaId, tipo) => filas
+    .filter(f => (f.cuentaId ?? null) === cuentaId && (f.tipo || 'Gasto') === tipo)
+    .reduce((s, f) => s + Number(f._sum?.monto || 0), 0)
   const porCuenta = new Map()
   for (const row of snapshot.montos) {
-    const spent = gasto.get(row.cuentaId) || 0
+    const spent = suma(row.cuentaId, 'Gasto')
+    const received = suma(row.cuentaId, 'Ingreso')
     porCuenta.set(row.cuenta?.nombre || null, {
       spentSinceCut: redondear(spent),
-      estimatedNow: redondear(Number(row.monto) - spent),
+      receivedSinceCut: redondear(received),
+      estimatedNow: redondear(Number(row.monto) + received - spent),
     })
   }
   return {
     porCuenta,
-    sinCuenta: redondear(gasto.get(null) || 0),
+    sinCuenta: redondear(suma(null, 'Gasto')),
+    ingresosSinCuenta: redondear(suma(null, 'Ingreso')),
     conTarjeta: redondear(Number(tarjeta._sum.monto || 0)),
+  }
+}
+
+// "Cuanto tengo": saldo calculado por cuenta, lo que se debe en tarjetas y lo
+// que queda libre despues de lo que falta por pagar. Mismos numeros que la
+// pagina /saldos del dashboard.
+async function getBalances(args = {}) {
+  const snapshot = await prisma.liquidezSnapshot.findFirst({
+    include: { quincena: true, montos: { include: { cuenta: true } } },
+    orderBy: [{ fechaCorte: 'desc' }, { fechaRegistro: 'desc' }, { id: 'desc' }],
+  })
+  if (!snapshot) return { ok: false, error: 'No hay ningún corte de liquidez: los saldos parten de uno. Propón capturarlo con proponer_corte_liquidez.' }
+
+  const estimado = await estimadoDesdeCorte(snapshot)
+  let accounts = snapshot.montos
+    .map(row => {
+      const e = estimado.porCuenta.get(row.cuenta?.nombre || null)
+      return {
+        account: row.cuenta?.nombre || null,
+        type: row.cuenta?.tipo || null,
+        balance: e.estimatedNow,
+        atCut: redondear(Number(row.monto)),
+        received: e.receivedSinceCut,
+        spent: e.spentSinceCut,
+      }
+    })
+    .filter(a => a.balance !== 0 || a.atCut !== 0)
+  const total = redondear(accounts.reduce((s, a) => s + a.balance, 0))
+
+  if (args.account) {
+    const buscado = normalize(args.account)
+    const una = accounts.filter(a => normalize(a.account || '').includes(buscado))
+    if (una.length === 0) {
+      return { ok: false, error: `No encontré la cuenta "${args.account}" en el último corte. Las que hay: ${accounts.map(a => a.account).join(', ') || 'ninguna'}.` }
+    }
+    accounts = una
+  }
+
+  const period = await quincenaActual()
+  let remainingToPay = null
+  if (period) {
+    const lineas = await finanzas.cargarLineasDeQuincena(prisma, period.id)
+    remainingToPay = redondear(finanzas.calcularFaltaPorPagar(lineas))
+  }
+  const cutDate = finanzas.fechaISO(snapshot.fechaCorte)
+
+  return {
+    ok: true,
+    cutDate,
+    cutAgeDays: finanzas.diasEntre(cutDate, fechaMexico()),
+    accounts,
+    totalInAccounts: total,
+    period: period?.codigo || null,
+    remainingToPay,
+    free: remainingToPay == null ? null : redondear(total - remainingToPay),
+    spentWithoutAccountSinceCut: estimado.sinCuenta,
+    incomeWithoutAccountSinceCut: estimado.ingresosSinCuenta,
+    spentWithCardSinceCut: estimado.conTarjeta,
+    note: 'balance = saldo del último corte + ingresos − gastos pagados con esa cuenta. Es un CÁLCULO, no el saldo del banco: di de qué fecha es el corte. No ve traspasos, retiros, ahorro ni pagos de tarjeta. Si cutAgeDays > 7 o hay movimientos sin cuenta, dilo en una línea. totalInAccounts suma TODAS las cuentas aunque se haya pedido una. Lo que se debe en tarjetas sale de list_credits.',
   }
 }
 
@@ -1065,8 +1136,13 @@ const TOOL_DEFINITIONS = [
     args: { period: 'opcional (' + PERIODO + ')', category: 'opcional', user: 'opcional', type: 'Gasto|Ingreso|Ahorro opcional', status: 'Pagado|Pendiente opcional', unassigned: 'boolean opcional', search: 'texto opcional', account: 'opcional: nombre de cuenta o tarjeta; "sin cuenta" para los que no la tienen', dateFrom: 'YYYY-MM-DD opcional', dateTo: 'YYYY-MM-DD opcional', sort: 'amount_desc|amount_asc|date_desc|date_asc opcional (default date_desc)', limit: '1-50 opcional' },
   },
   {
+    name: 'get_balances',
+    description: 'Cuánto hay HOY en cada cuenta: saldo calculado (último corte + ingresos − gastos de esa cuenta), total en cuentas, lo que falta por pagar y lo que queda libre. Para "cuánto tengo", "cuánto hay en BBVA", "saldos", "cuánto tenemos en el banco".',
+    args: { account: 'opcional: nombre de una cuenta para ver solo esa' },
+  },
+  {
     name: 'get_liquidity',
-    description: 'El último corte de liquidez: saldo por cuenta, total en cuentas y el por pagar en vivo. Para "cuánto hay en cada cuenta" o "cuánto tenemos en el banco". Para "cuánto me queda" usa get_money_status.',
+    description: 'El último CORTE de liquidez tal como se capturó: saldo por cuenta en esa fecha, total y el por pagar en vivo. Para "cuál fue el último corte" o antes de corregir uno. Para "cuánto tengo" usa get_balances; para "cuánto me queda" usa get_money_status.',
     args: { period: 'opcional: ' + PERIODO },
   },
   {
@@ -1155,6 +1231,7 @@ const TOOL_HANDLERS = {
   get_budget_summary: getBudgetSummary,
   search_transactions: searchTransactions,
   get_liquidity: getLiquidity,
+  get_balances: getBalances,
   list_liquidity_cuts: listLiquidityCuts,
   list_accounts: listAccounts,
   get_spending_by_account: getSpendingByAccount,

@@ -1,12 +1,13 @@
 'use client'
 import { usePathname, useRouter } from 'next/navigation'
-import { Settings, LayoutDashboard, ArrowLeftRight, Target, AlertCircle, Landmark, PiggyBank, LogOut } from 'lucide-react'
+import { Settings, LayoutDashboard, ArrowLeftRight, Target, AlertCircle, Landmark, PiggyBank, LogOut, Wallet } from 'lucide-react'
 import { ThemeSelector } from './ThemeSelector'
 
 const links = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/transacciones', label: 'Transacciones', icon: ArrowLeftRight },
-  { href: '/presupuesto', label: 'Presupuesto', icon: Target },
+  { href: '/saldos', label: 'Saldos', icon: Wallet },
+  { href: '/transacciones', label: 'Transacciones', corto: 'Movs.', icon: ArrowLeftRight },
+  { href: '/presupuesto', label: 'Presupuesto', corto: 'Presup.', icon: Target },
   { href: '/ahorro', label: 'Ahorro', icon: PiggyBank },
   { href: '/deudas', label: 'Deudas', icon: AlertCircle },
   { href: '/creditos', label: 'Créditos', icon: Landmark },
@@ -128,7 +129,7 @@ export function NavBar() {
             return (
               <a key={l.href} href={l.href}
                 aria-label={l.label}
-                className={`relative flex flex-col items-center justify-center gap-0.5 flex-1 pt-2 pb-3 min-h-[56px] transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 pt-2 pb-3 min-h-[56px] transition-colors ${
                   active
                     ? 'text-indigo-600 dark:text-indigo-400'
                     : 'text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300'
@@ -138,7 +139,7 @@ export function NavBar() {
                 )}
                 <l.icon size={22} strokeWidth={active ? 2.2 : 1.8} />
                 <span className={`text-[10px] leading-none ${active ? 'font-semibold' : 'font-medium'}`}>
-                  {l.label}
+                  {'corto' in l && l.corto ? l.corto : l.label}
                 </span>
               </a>
             )

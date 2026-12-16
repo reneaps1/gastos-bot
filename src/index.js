@@ -310,8 +310,9 @@ function formatTelegramConfirmation(parsed) {
 }
 
 // Texto de "de donde salio" para un destino ya escrito (cuenta o tarjeta).
-function textoDestino(destino, origen) {
+function textoDestino(destino, origen, tipo = 'Gasto') {
   const nombre = telegram.escapeMarkdown(destino.nombre)
+  if (tipo === 'Ingreso') return `🏦 Llegó a *${nombre}*${origen === 'habitual' ? ' _(tu cuenta habitual)_' : ''}`
   if (destino.tipo === 'credito') {
     return `💳 Va a *${nombre}*${origen === 'habitual' ? ' _(tu habitual)_' : ''}. No descuenta de tus cuentas hasta que la pagues.`
   }
@@ -328,8 +329,9 @@ function aplicarDestino(txId, destino) {
 // menu (viene de `cm:<tx>:1`); si no, manda uno nuevo para no pisar el mensaje
 // del gasto, que trae los botones de linea.
 async function mandarMenuCuentas(chatId, tx, { editarMessageId = null } = {}) {
-  const ops = await cuentas.opciones()
-  const texto = `❓ ¿De qué cuenta salió *${telegram.escapeMarkdown(tx.descripcion)}* ($${Number(tx.monto)})?`
+  const ops = await cuentas.opciones(tx.tipo)
+  const pregunta = tx.tipo === 'Ingreso' ? '¿A qué cuenta llegó' : '¿De qué cuenta salió'
+  const texto = `❓ ${pregunta} *${telegram.escapeMarkdown(tx.descripcion)}* ($${Number(tx.monto)})?`
   const buttons = cuentaGasto.botones(tx.id, ops)
   if (editarMessageId) return telegram.editMessageText(chatId, editarMessageId, texto, { buttons })
   return telegram.sendTelegramMessage(chatId, texto, null, { buttons })
@@ -343,8 +345,8 @@ async function preguntarCuentaSiFalta(chatId, txId) {
     const id = Number(txId)
     if (!Number.isInteger(id) || id <= 0) return false
     const tx = await prisma.transaccion.findUnique({ where: { id } })
-    if (!tx || tx.tipo !== 'Gasto' || tx.cuentaId != null || tx.creditoId != null) return false
-    const ops = await cuentas.opciones()
+    if (!tx || !['Gasto', 'Ingreso'].includes(tx.tipo) || tx.cuentaId != null || tx.creditoId != null) return false
+    const ops = await cuentas.opciones(tx.tipo)
     if (ops.cuentas.length + ops.creditos.length === 0) return false
     await mandarMenuCuentas(chatId, tx)
     console.log(`TELEGRAM_CUENTA: tx=${id}; origen=pregunta-al-editar`)
@@ -378,7 +380,7 @@ async function handleCuentaCallback(callback, accion, txId, arg) {
   const cambiar = [[{ text: '✏️ Cambiar cuenta', callback_data: `cm:${Number(txId)}:1` }]]
   let texto
   if (r.credito) texto = textoDestino({ tipo: 'credito', nombre: r.credito.nombre })
-  else if (r.cuenta) texto = textoDestino({ tipo: 'cuenta', nombre: r.cuenta.nombre })
+  else if (r.cuenta) texto = textoDestino({ tipo: 'cuenta', nombre: r.cuenta.nombre }, null, r.tipo)
   else texto = 'Quedó sin cuenta.'
   if (r.yaEstaba) texto = `Ya estaba así. ${texto}`
   await telegram.editMessageText(callback.chatId, callback.messageId, texto, { buttons: cambiar })
@@ -1774,12 +1776,12 @@ async function registrarGastoTelegram(message, user, senderName, expenseData) {
   // el registro del gasto.
   let cuentaTexto = null
   let preguntarCuenta = false
-  if (tx.tipo === 'Gasto') {
+  if (tx.tipo === 'Gasto' || tx.tipo === 'Ingreso') {
     try {
-      const { destino, origen, opciones } = await cuentas.resolver({ texto: message.text, userId: user?.id ?? null })
+      const { destino, origen, opciones } = await cuentas.resolver({ texto: message.text, userId: user?.id ?? null, tipo: tx.tipo })
       const r = destino ? await aplicarDestino(tx.id, destino) : null
       if (r?.ok) {
-        cuentaTexto = textoDestino(destino, origen)
+        cuentaTexto = textoDestino(destino, origen, tx.tipo)
         buttons = [...(buttons || []), [{ text: '✏️ Cambiar cuenta', callback_data: `cm:${tx.id}:0` }]]
         console.log(`TELEGRAM_CUENTA: tx=${tx.id}; origen=${origen}; ${destino.tipo}=${destino.id}`)
       } else {

@@ -165,7 +165,7 @@ export async function PUT(
         creditoIdFinal = null
       }
       if (creditoIdFinal != null && cuentaIdFinal === undefined) cuentaIdFinal = null
-      const invalida = await validarCuentaMovimiento(cuentaIdFinal ?? null, creditoIdFinal ?? null)
+      const invalida = await validarCuentaMovimiento(cuentaIdFinal ?? null, creditoIdFinal ?? null, antes.tipo)
       if (invalida) {
         return NextResponse.json({ error: invalida.error }, { status: 400 })
       }
