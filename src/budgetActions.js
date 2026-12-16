@@ -59,6 +59,9 @@ const RECHAZO = {
   CUENTA_NO_EXISTE: 'CUENTA_NO_EXISTE',
   // assignAccount: compra a meses, sus pagos apuntan a la tarjeta actual.
   CON_PAGOS_PROGRAMADOS: 'CON_PAGOS_PROGRAMADOS',
+  // assignAccount: solo gastos e ingresos llevan cuenta, y un ingreso nunca
+  // llega a una tarjeta.
+  TIPO_SIN_CUENTA: 'TIPO_SIN_CUENTA',
   // Solo correctTransactionCategory: el movimiento ya cuelga de una linea, y
   // cambiarle la categoria por fuera la dejaria cruzada sin preguntar.
   YA_ENLAZADA: 'YA_ENLAZADA',
@@ -372,6 +375,11 @@ async function assignAccount({ transaccionId, cuentaId = null, creditoId = null 
 
   const tx = await prisma.transaccion.findUnique({ where: { id: txId } })
   if (!tx) return { ok: false, reason: RECHAZO.TX_NO_EXISTE }
+  // Un gasto SALE de una cuenta o va a una tarjeta; un ingreso LLEGA a una
+  // cuenta. El ahorro es un traspaso y no lleva cuenta.
+  if (!['Gasto', 'Ingreso'].includes(tx.tipo) || (tx.tipo === 'Ingreso' && kId != null)) {
+    return { ok: false, reason: RECHAZO.TIPO_SIN_CUENTA }
+  }
 
   let cuenta = null
   let credito = null
@@ -385,7 +393,7 @@ async function assignAccount({ transaccionId, cuentaId = null, creditoId = null 
   }
 
   if ((tx.cuentaId ?? null) === cId && (tx.creditoId ?? null) === kId) {
-    return { ok: true, yaEstaba: true, cuenta, credito }
+    return { ok: true, yaEstaba: true, cuenta, credito, tipo: tx.tipo }
   }
 
   if ((tx.creditoId ?? null) !== kId) {
@@ -394,13 +402,14 @@ async function assignAccount({ transaccionId, cuentaId = null, creditoId = null 
   }
 
   const data = { cuentaId: cId, creditoId: kId }
-  const nombreMetodo = credito ? 'Credito' : cuenta ? METODO_POR_TIPO_CUENTA[cuenta.tipo] : null
+  // El metodo de pago describe como se PAGO: en un ingreso no aplica.
+  const nombreMetodo = tx.tipo !== 'Gasto' ? null : credito ? 'Credito' : cuenta ? METODO_POR_TIPO_CUENTA[cuenta.tipo] : null
   if (nombreMetodo) {
     const metodo = await prisma.metodoPago.findFirst({ where: { nombre: nombreMetodo } })
     if (metodo) data.metodoPagoId = metodo.id
   }
   await prisma.transaccion.update({ where: { id: txId }, data })
-  return { ok: true, yaEstaba: false, cuenta, credito }
+  return { ok: true, yaEstaba: false, cuenta, credito, tipo: tx.tipo }
 }
 
 // Busca los gastos a los que puede referirse una frase como "el de suerox".
@@ -454,6 +463,8 @@ function describeRechazo(reason) {
       return 'Esa categoría ya no existe.'
     case RECHAZO.CUENTA_NO_EXISTE:
       return 'Esa cuenta o tarjeta ya no existe o está inactiva.'
+    case RECHAZO.TIPO_SIN_CUENTA:
+      return 'Ese movimiento no puede ir ahí: un ingreso llega a una cuenta (no a una tarjeta) y el ahorro no lleva cuenta.'
     case RECHAZO.CON_PAGOS_PROGRAMADOS:
       return 'Ese movimiento es una compra a meses con pagos programados. Su tarjeta se cambia desde el dashboard.'
     case RECHAZO.YA_ENLAZADA:

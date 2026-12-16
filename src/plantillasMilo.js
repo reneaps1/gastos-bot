@@ -87,12 +87,24 @@ function liquidez(r) {
   return [cabeza, ...filas].join('\n')
 }
 
+function saldos(r) {
+  if (!r?.ok) return null
+  const cabeza = `En cuentas tienes ${formatMXN(r.totalInAccounts)} (calculado desde el corte del ${fechaCorta(r.cutDate)}).`
+  const porPagar = r.remainingToPay == null ? [] : [`Por pagar: ${formatMXN(r.remainingToPay)}; libre ${formatMXN(r.free)}.`]
+  const filas = vinetas(r.accounts || [], 10, a => `${a.account} — ${formatMXN(a.balance)}`)
+  const avisos = []
+  if (Number(r.spentWithoutAccountSinceCut) > 0) avisos.push(`Hay ${formatMXN(r.spentWithoutAccountSinceCut)} gastados sin cuenta que no se restaron.`)
+  if (Number(r.cutAgeDays) > 7) avisos.push(`El corte tiene ${r.cutAgeDays} días: conviene capturar uno nuevo.`)
+  return [cabeza, ...porPagar, ...filas, ...avisos].join('\n')
+}
+
 const PLANTILLAS = {
   list_budget_lines: lineasDePresupuesto,
   search_transactions: movimientos,
   get_money_status: estadoDinero,
   get_upcoming_payments: proximosPagos,
   get_liquidity: liquidez,
+  get_balances: saldos,
 }
 
 /**

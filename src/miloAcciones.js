@@ -281,9 +281,9 @@ function huellaCorte(corte) {
 async function gastoPorCuentaDesde(fechaCorte, hastaISO) {
   try {
     const filas = await prisma.transaccion.groupBy({
-      by: ['cuentaId'],
+      by: ['cuentaId', 'tipo'],
       where: {
-        tipo: 'Gasto',
+        tipo: { in: ['Gasto', 'Ingreso'] },
         estatus: 'Pagado',
         creditoId: null,
         cuentaId: { not: null },
@@ -291,7 +291,14 @@ async function gastoPorCuentaDesde(fechaCorte, hastaISO) {
       },
       _sum: { monto: true },
     })
-    return new Map((filas || []).map(f => [f.cuentaId, Number(f._sum?.monto || 0)]))
+    const mapa = new Map()
+    for (const f of filas || []) {
+      const m = mapa.get(f.cuentaId) || { gastos: 0, ingresos: 0 }
+      if (f.tipo === 'Ingreso') m.ingresos += Number(f._sum?.monto || 0)
+      else m.gastos += Number(f._sum?.monto || 0)
+      mapa.set(f.cuentaId, m)
+    }
+    return mapa
   } catch (error) {
     console.error('MILO_ESTIMADO_ERROR', error.message)
     return new Map()
@@ -329,6 +336,10 @@ const TIPOS = {
         const r = await resolverDestino(args.account)
         if (!r.ok) return r
         destino = r.valor
+        if (categoria.tipo === 'Ingreso' && destino.credito) {
+          return { ok: false, error: `${destino.credito.nombre} es una tarjeta: un ingreso llega a una cuenta. Pregunta a cuál.` }
+        }
+        if (categoria.tipo === 'Ahorro') destino = null
       }
 
       let usuario = null
@@ -388,7 +399,7 @@ const TIPOS = {
         `• Estatus: ${estatus}`,
       ]
       if (metodoPago) renglones.push(`• Forma de pago: ${metodoPago.nombre}`)
-      if (destino?.cuenta) renglones.push(`• Sale de: ${destino.cuenta.nombre}`)
+      if (destino?.cuenta) renglones.push(`• ${categoria.tipo === 'Ingreso' ? 'Llega a' : 'Sale de'}: ${destino.cuenta.nombre}`)
       if (destino?.credito) renglones.push(`• Con tarjeta: ${destino.credito.nombre} (queda Pendiente hasta que la pagues)`)
       if (linea) renglones.push(`• Línea: ${linea.descripcion}`)
       if (usuario) renglones.push(`• Persona: ${usuario.nombre}`)
@@ -518,6 +529,8 @@ const TIPOS = {
           if (r.valor.cuenta && r.valor.cuenta.id !== tx.cuentaId) {
             cambios.cuentaId = r.valor.cuenta.id
             renglones.push(`• Cuenta: ${antes} → ${r.valor.cuenta.nombre}`)
+          } else if (r.valor.credito && tx.tipo === 'Ingreso') {
+            return { ok: false, error: `${r.valor.credito.nombre} es una tarjeta: un ingreso llega a una cuenta.` }
           } else if (r.valor.credito && r.valor.credito.id !== tx.creditoId) {
             cambios.creditoId = r.valor.credito.id
             renglones.push(`• Cuenta: ${antes} → tarjeta ${r.valor.credito.nombre}`)
@@ -652,10 +665,11 @@ const TIPOS = {
         const monto = dado ? dado.monto : heredar ? (previoPorCuenta.get(c.id) ?? 0) : 0
         montos.push({ cuentaId: c.id, monto, nota: dado?.nota || null })
         const marca = dado ? '' : heredar ? ' (igual que el corte anterior)' : ' (sin saldo)'
-        const gastado = gastadoPorCuenta.get(c.id) || 0
-        const estimado = (previoPorCuenta.get(c.id) ?? 0) - gastado
-        const aviso = previoPorCuenta.has(c.id) && gastado > 0 && Math.abs(monto - estimado) >= 100
-          ? ` · estimado ${formatMXN(estimado)} (corte anterior − ${formatMXN(gastado)} gastados)`
+        const { gastos: gastado, ingresos: recibido } = gastadoPorCuenta.get(c.id) || { gastos: 0, ingresos: 0 }
+        const estimado = (previoPorCuenta.get(c.id) ?? 0) + recibido - gastado
+        const cuenta = `corte anterior${recibido > 0 ? ` + ${formatMXN(recibido)} de ingresos` : ''}${gastado > 0 ? ` − ${formatMXN(gastado)} gastados` : ''}`
+        const aviso = previoPorCuenta.has(c.id) && (gastado > 0 || recibido > 0) && Math.abs(monto - estimado) >= 100
+          ? ` · estimado ${formatMXN(estimado)} (${cuenta})`
           : ''
         renglones.push(`• ${c.nombre} — ${formatMXN(monto)}${marca}${dado?.nota ? ` · ${dado.nota}` : ''}${aviso}`)
       }

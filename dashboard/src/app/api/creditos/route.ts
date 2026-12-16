@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { saldoDeCredito } from '@/lib/saldo-credito'
 
 function toNumber(value: unknown) {
   if (value === null || value === undefined || value === '') return null
@@ -22,14 +23,7 @@ export async function GET() {
     })
 
     const data = creditos.map((credito) => {
-      const pendiente = credito.pagos
-        .filter((p) => p.estatus === 'Pendiente' || p.estatus === 'Vencido')
-        .reduce((sum, p) => sum + Number(p.montoTotal), 0)
-      const pagado = credito.pagos
-        .filter((p) => p.estatus === 'Pagado')
-        .reduce((sum, p) => sum + Number(p.montoTotal), 0)
-      const base = Number(credito.montoOriginal ?? credito.saldoInicial ?? 0)
-      const saldo = pendiente > 0 ? pendiente : Math.max(base - pagado, 0)
+      const { pendiente, pagado, saldo } = saldoDeCredito(credito, credito.pagos)
 
       return { ...credito, pendiente, pagado, saldo }
     })

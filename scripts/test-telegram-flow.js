@@ -1592,7 +1592,24 @@ async function main() {
   const propCU7e = await miloAcciones.proponer('transaccion.editar', { id: txCU7e.id, amount: 18 }, { chatId: CHAT_PERMITIDO })
   antesCU = enviados.length
   await post(callbackUpdate(`ax:${propCU7e.accionId}`))
-  check('un ingreso no pregunta', enviados.length === antesCU, enviados.length - antesCU)
+  const preguntaIng = enviados.at(-1)
+  const datosIng = (preguntaIng?.buttons || []).flat().map(x => x.callback_data)
+  check('un ingreso sin cuenta pregunta A QUE cuenta llego', enviados.length === antesCU + 1 && /A qué cuenta llegó/.test(preguntaIng?.message || ''), preguntaIng?.message)
+  check('y no ofrece tarjetas', datosIng.includes(`cu:${txCU7e.id}:1`) && !datosIng.some(d => d.startsWith('ck:')), JSON.stringify(datosIng))
+
+  console.log('\n=== CU8: los ingresos tambien llevan cuenta ===')
+  await post(callbackUpdate(`ck:${txCU7e.id}:9`))
+  check('un ingreso no se puede mandar a una tarjeta', txCU7e.creditoId == null && txCU7e.cuentaId == null, JSON.stringify(txCU7e))
+  await post(callbackUpdate(`cu:${txCU7e.id}:1`))
+  check('el boton de cuenta lo escribe', txCU7e.cuentaId === 1, JSON.stringify(txCU7e))
+  check('dice "Llegó a" y no toca el metodo de pago', /Llegó a/.test(editados.at(-1)?.message || '') && txCU7e.metodoPagoId == null, editados.at(-1)?.message)
+  antesCU = enviados.length
+  await post(textUpdate('cobro 5000 reembolso'))
+  const txCU8 = creadas.at(-1)
+  check('un ingreso nuevo se guarda y pregunta a que cuenta llego', txCU8?.tipo === 'Ingreso' && txCU8.cuentaId == null && enviados.length === antesCU + 2 && /A qué cuenta llegó/.test(enviados.at(-1).message), enviados.at(-1)?.message)
+  await post(textUpdate('cobro 800 venta bbva'))
+  const txCU8b = creadas.at(-1)
+  check('declarada en el mensaje: se escribe y dice "Llegó a"', txCU8b?.tipo === 'Ingreso' && txCU8b.cuentaId === 1 && /Llegó a/.test(enviados.at(-1).message), enviados.at(-1)?.message)
 
   cuentasTabla.length = 0
   creditosTabla.length = 0

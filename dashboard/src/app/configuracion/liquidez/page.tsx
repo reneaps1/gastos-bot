@@ -51,11 +51,11 @@ interface DescuadreResponse {
   conciliacion: Conciliacion | null
 }
 
-interface EstimadoCuenta { cuentaId: number; nombre: string; base: number; gastado: number; movimientos: number; estimado: number }
+interface EstimadoCuenta { cuentaId: number; nombre: string; base: number; gastos: number; ingresos: number; movimientos: number; saldo: number }
 interface LiquidezEstimada {
   base: { snapshotId: number; fechaCorte: string } | null
   cuentas: EstimadoCuenta[]
-  sinCuenta: { total: number; movimientos: number }
+  sinCuenta: { gastos: { total: number; movimientos: number }; ingresos: { total: number; movimientos: number } }
   conTarjeta: { total: number; movimientos: number }
 }
 
@@ -759,7 +759,7 @@ function LiquidezConfigContent() {
                 const Icon = resolveCuentaIcon(m.icono)
                 const est = estimada?.base ? estimada.cuentas.find(c => c.cuentaId === m.cuentaId) : undefined
                 const capturado = m.monto === '' ? null : parseFloat(m.monto)
-                const diferencia = est && capturado != null && !Number.isNaN(capturado) ? capturado - est.estimado : null
+                const diferencia = est && capturado != null && !Number.isNaN(capturado) ? capturado - est.saldo : null
                 return (
                   <div key={m.cuentaId}>
                     <Label htmlFor={`lq-cta-${m.cuentaId}`}>
@@ -774,10 +774,12 @@ function LiquidezConfigContent() {
                       value={m.monto} onChange={e => setMontoLinea(m.cuentaId, 'monto', e.target.value)}
                       className={fieldClass()}
                     />
-                    {est && (est.base !== 0 || est.gastado !== 0) && (
+                    {est && (est.base !== 0 || est.gastos !== 0 || est.ingresos !== 0) && (
                       <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400" data-testid={`lq-est-${m.cuentaId}`}>
-                        Estimado {formatMXN(est.estimado)}
-                        {est.gastado > 0 && <> · {formatMXN(est.base)} − {formatMXN(est.gastado)} gastados</>}
+                        Estimado {formatMXN(est.saldo)}
+                        {(est.gastos > 0 || est.ingresos > 0) && (
+                          <> · {formatMXN(est.base)}{est.ingresos > 0 && <> + {formatMXN(est.ingresos)} ingresos</>}{est.gastos > 0 && <> − {formatMXN(est.gastos)} gastados</>}</>
+                        )}
                         {diferencia != null && Math.abs(diferencia) >= 0.01 && (
                           <span className={`ml-1 font-medium ${Math.abs(diferencia) >= 100 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
                             · capturaste {formatMXN(Math.abs(diferencia))} {diferencia > 0 ? 'más' : 'menos'}
@@ -801,12 +803,12 @@ function LiquidezConfigContent() {
           {estimada?.base && form.montos.length > 0 && (
             <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400" data-testid="lq-est-nota">
               <p>
-                El estimado parte del corte del {formatDate(estimada.base.fechaCorte)} y solo resta los gastos pagados con cada cuenta.
-                No conoce ingresos, traspasos, retiros ni pagos de tarjeta: es una referencia, no un saldo.
+                El estimado parte del corte del {formatDate(estimada.base.fechaCorte)} y suma los ingresos y resta los gastos de cada cuenta.
+                No conoce traspasos, retiros ni pagos de tarjeta: es una referencia, no un saldo.
               </p>
-              {estimada.sinCuenta.total > 0 && (
+              {(estimada.sinCuenta.gastos.total > 0 || estimada.sinCuenta.ingresos.total > 0) && (
                 <p className="mt-1 text-amber-600 dark:text-amber-400">
-                  {formatMXN(estimada.sinCuenta.total)} en {estimada.sinCuenta.movimientos} gasto{estimada.sinCuenta.movimientos === 1 ? '' : 's'} sin cuenta desde ese corte: el estimado no los explica. En Transacciones, el filtro Cuenta → Sin cuenta los muestra.
+                  Sin cuenta desde ese corte: {formatMXN(estimada.sinCuenta.gastos.total)} en gastos y {formatMXN(estimada.sinCuenta.ingresos.total)} en ingresos. El estimado no los explica. En Transacciones, el filtro Cuenta → Sin cuenta los muestra.
                 </p>
               )}
               {estimada.conTarjeta.total > 0 && (

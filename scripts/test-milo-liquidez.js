@@ -65,7 +65,9 @@ const fakePrisma = {
   transaccion: {
     groupBy: async ({ where }) => gastoPorCuenta
       .filter(g => (where.cuentaId?.not === null ? g.cuentaId != null : true))
-      .map(g => ({ cuentaId: g.cuentaId, _sum: { monto: g.monto } })),
+      // Lo que la consulta real deja fuera: Ahorro y lo no pagado.
+      .filter(g => (where.tipo?.in || ['Gasto']).includes(g.tipo || 'Gasto') && (g.estatus || 'Pagado') === where.estatus)
+      .map(g => ({ cuentaId: g.cuentaId, tipo: g.tipo || 'Gasto', _sum: { monto: g.monto } })),
     aggregate: async () => ({ _sum: { monto: 300 } }),
   },
   cuenta: { findMany: async ({ where } = {}) => CUENTAS.filter(c => (where?.activo ? c.activo : true)).sort((a, b) => a.orden - b.orden) },
@@ -207,6 +209,37 @@ async function main() {
   const banamex = liq.accounts?.find(a => a.account === 'Banamex')
   check('get_liquidity trae el estimado por cuenta', liq.ok && banamex?.spentSinceCut === 690.34 && banamex?.estimatedNow === 4000, JSON.stringify(liq.accounts))
   check('y lo que el estimado no explica', liq.spentWithoutAccountSinceCut === 120 && liq.spentWithCardSinceCut === 300, JSON.stringify(liq))
+
+  console.log('\n=== L8: get_balances (corte + ingresos - gastos por cuenta) ===')
+  gastoPorCuenta = [
+    { cuentaId: 2, monto: 690.34 },
+    { cuentaId: 2, monto: 1000, tipo: 'Ingreso' },
+    { cuentaId: 2, monto: 5000, tipo: 'Ahorro' },
+    { cuentaId: 2, monto: 400, estatus: 'Pendiente' },
+    { cuentaId: null, monto: 120 },
+    { cuentaId: null, monto: 250, tipo: 'Ingreso' },
+  ]
+  const liq8 = await executeTool('get_liquidity', {})
+  const bal = await executeTool('get_balances', {})
+  const b2 = bal.accounts?.find(a => a.account === 'Banamex')
+  const base2 = liq8.accounts.find(a => a.account === 'Banamex').amount
+  check('suma ingresos y resta gastos de la cuenta', bal.ok && b2?.received === 1000 && b2?.spent === 690.34 && b2?.balance === Math.round((base2 + 1000 - 690.34) * 100) / 100, JSON.stringify(b2))
+  check('el Ahorro y lo pendiente no entran', b2?.atCut === base2, JSON.stringify(b2))
+  check('el total es la suma de los saldos', bal.totalInAccounts === Math.round(bal.accounts.reduce((s, a) => s + a.balance, 0) * 100) / 100, JSON.stringify(bal))
+  check('libre = total - por pagar', bal.free === Math.round((bal.totalInAccounts - bal.remainingToPay) * 100) / 100, JSON.stringify(bal))
+  check('avisa lo que quedo sin cuenta', bal.spentWithoutAccountSinceCut === 120 && bal.incomeWithoutAccountSinceCut === 250, JSON.stringify(bal))
+  check('trae la fecha y la edad del corte', !!bal.cutDate && typeof bal.cutAgeDays === 'number', JSON.stringify(bal))
+  const una = await executeTool('get_balances', { account: 'banamex' })
+  check('una sola cuenta, con el total de todas', una.ok && una.accounts.length === 1 && una.totalInAccounts === bal.totalInAccounts, JSON.stringify(una))
+  const nada = await executeTool('get_balances', { account: 'santander' })
+  check('una cuenta que no existe lo dice', !nada.ok && /Banamex/.test(nada.error), JSON.stringify(nada))
+  const p8 = await miloAcciones.proponer('liquidez.registrar', { balances: { BBVA: 0, Banamex: 3000, Efectivo: 1700, 'Vales Despensa': 86 } }, CTX)
+  check('la propuesta del corte tambien suma ingresos', /Banamex — \$3,000\.00 · estimado \$5,000\.00 \(corte anterior \+ \$1,000\.00 de ingresos − \$690\.34 gastados\)/.test(p8.resumen), p8.resumen)
+  const plantilla = require('../src/plantillasMilo').formatear('get_balances', bal)
+  check('plantilla de respaldo', /En cuentas tienes/.test(plantilla) && /Banamex —/.test(plantilla) && /sin cuenta/.test(plantilla), plantilla)
+  cortes = []
+  const sinCorte = await executeTool('get_balances', {})
+  check('sin corte no inventa saldos', !sinCorte.ok && /corte/.test(sinCorte.error), JSON.stringify(sinCorte))
   gastoPorCuenta = []
 
   console.log(`\n${pass} pasaron, ${fail} fallaron`)

@@ -281,8 +281,8 @@ export function EditarTransaccionModal({ txId, onClose, onChanged }: Props) {
                 Al guardar, este movimiento dejará de contar en la línea desde la que lo abriste.
               </p>
             )}
-            <div>
-              <label htmlFor="etx-cuenta" className={etiqueta}>Cuenta de la que salió</label>
+            <div className={tx.tipo === 'Ahorro' ? 'hidden' : undefined}>
+              <label htmlFor="etx-cuenta" className={etiqueta}>{tx.tipo === 'Ingreso' ? 'Cuenta a la que llegó' : 'Cuenta de la que salió'}</label>
               <select id="etx-cuenta" value={form.cuentaId} onChange={e => set('cuentaId', e.target.value)} className={campo}>
                 <option value="">Sin cuenta</option>
                 {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}

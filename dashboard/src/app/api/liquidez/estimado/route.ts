@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { calcularLiquidezEstimada } from '@/lib/liquidez-estimada'
+import { calcularSaldos } from '@/lib/saldos'
 
 // GET /api/liquidez/estimado?hasta=YYYY-MM-DD&excluirId=<snapshot>
 export async function GET(request: Request) {
@@ -20,7 +20,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'excluirId invalido' }, { status: 400 })
     }
 
-    return NextResponse.json(await calcularLiquidezEstimada({ hasta, excluirId }))
+    return NextResponse.json(await calcularSaldos({ hasta, excluirId }))
   } catch (error) {
     console.error('Error calculando liquidez estimada:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

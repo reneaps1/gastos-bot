@@ -212,7 +212,7 @@ export async function POST(request: Request) {
     const parsedMonto = parseFloat(monto)
     const parsedCreditoId = creditoId ? parseInt(creditoId) : null
     const parsedCuentaId = cuentaId ? parseInt(cuentaId) : null
-    const cuentaInvalida = await validarCuentaMovimiento(parsedCuentaId, parsedCreditoId)
+    const cuentaInvalida = await validarCuentaMovimiento(parsedCuentaId, parsedCreditoId, tipoResuelto)
     if (cuentaInvalida) {
       return NextResponse.json({ error: cuentaInvalida.error }, { status: 400 })
     }

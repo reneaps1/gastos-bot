@@ -66,5 +66,30 @@ check('tarjeta -> ck:<tx>:<id>', b.some(x => x.callback_data === 'ck:77:9'))
 check('"Sin cuenta" -> cu:<tx>:0', b.at(-1).callback_data === 'cu:77:0')
 check('todo cabe en 64 bytes', b.every(x => Buffer.byteLength(x.callback_data) <= 64))
 
-console.log(`\n${pass} pasaron, ${fail} fallaron`)
-process.exit(fail > 0 ? 1 : 0)
+async function ingresos() {
+  console.log('\n=== Ingresos: llegan a una cuenta, nunca a una tarjeta ===')
+  const { crear } = require(path.join(__dirname, '..', 'src', 'cuentaGasto.js'))
+  const historial = [
+    ...Array.from({ length: 8 }, () => ({ tipo: 'Gasto', cuentaId: 4, creditoId: null })),
+    ...Array.from({ length: 6 }, () => ({ tipo: 'Ingreso', cuentaId: 1, creditoId: null })),
+  ]
+  const servicio = crear({
+    cuenta: { findMany: async () => cuentas.map(c => ({ ...c, activo: true })) },
+    credito: { findMany: async () => creditos.map(c => ({ ...c, activo: true, tipoCredito: 'Tarjeta' })) },
+    transaccion: { findMany: async ({ where, take }) => historial.filter(t => t.tipo === where.tipo).slice(0, take) },
+  })
+  const opsIngreso = await servicio.opciones('Ingreso')
+  check('un ingreso no ofrece tarjetas', opsIngreso.creditos.length === 0 && opsIngreso.cuentas.length === cuentas.length, opsIngreso)
+  check('un gasto si', (await servicio.opciones('Gasto')).creditos.length === creditos.length)
+  const hi = await servicio.resolver({ texto: 'cobro 800 venta', userId: 1, tipo: 'Ingreso' })
+  check('la habitual de ingresos sale solo de ingresos', hi.origen === 'habitual' && es(hi.destino, 'cuenta', 1), hi)
+  const hg = await servicio.resolver({ texto: '120 llantas', userId: 1, tipo: 'Gasto' })
+  check('y la de gastos solo de gastos', hg.origen === 'habitual' && es(hg.destino, 'cuenta', 4), hg)
+  const nu = await servicio.resolver({ texto: 'cobro 800 venta con la nu', userId: 1, tipo: 'Ingreso' })
+  check('nombrar una tarjeta en un ingreso no la asigna', nu.destino?.tipo !== 'credito', nu)
+}
+
+ingresos().then(() => {
+  console.log(`\n${pass} pasaron, ${fail} fallaron`)
+  process.exit(fail > 0 ? 1 : 0)
+}).catch(e => { console.error('El harness truono:', e); process.exit(1) })

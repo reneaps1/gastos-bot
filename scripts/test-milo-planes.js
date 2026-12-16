@@ -148,7 +148,12 @@ const espera = ms => new Promise(r => setTimeout(r, ms))
 const fakeMiloTools = {
   resolvePeriod: async periodo => {
     const p = String(periodo || '').toLowerCase()
-    if (p === 'siguiente') return quincenas.find(q => q.fechaInicio > new Date()) || null
+    // Contra el dia de Mexico, no contra el reloj UTC: de 6 pm a medianoche de
+    // Mexico ya es "mañana" en UTC y la siguiente salia una quincena despues.
+    if (p === 'siguiente') {
+      const hoyMx = new Date(`${require(path.join(SRC, 'financeUtils')).fechaMexico()}T00:00:00.000Z`)
+      return quincenas.find(q => q.fechaInicio > hoyMx) || null
+    }
     return quincenas.find(q => q.codigo.toLowerCase() === p) || null
   },
   esHerramientaDePropuesta: name => /^proponer_/.test(name),
@@ -471,7 +476,7 @@ async function main() {
     check('una quincena que ya empezo no se "inicia": lo dice', !ya.ok && /ya empezó/.test(ya.error) && /quincena activa/.test(ya.error), JSON.stringify(ya))
 
     armar()
-    check('sin periodo: la siguiente', (await proponer({})).ok)
+    const sinP = await proponer({}); check('sin periodo: la siguiente', sinP.ok, JSON.stringify(sinP))
     const manana = await proponer({ period: 'Q41', date: iso(dia(10)) })
     check('se puede adelantar a un dia futuro', manana.ok && /Q40 termina:/.test(manana.resumen), JSON.stringify(manana))
     check('no a una fecha pasada', !(await proponer({ period: 'Q40', date: iso(dia(-2)) })).ok)

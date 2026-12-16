@@ -145,6 +145,7 @@ async function contextoDelDia(senderName) {
 const GLOSARIO = `GLOSARIO (las palabras del dashboard; úsalas igual):
 - "Te sobran $X" / "Te faltan $X": el veredicto del panel "¿Cuadra tu dinero?": lo que hay en cuentas menos lo que falta por pagar.
 - "en cuentas": el saldo del último corte de liquidez.
+- "saldo" de una cuenta (get_balances): lo del último corte + ingresos − gastos pagados con esa cuenta desde entonces. Es un cálculo, no el saldo del banco: di siempre de qué fecha es el corte. "Cuánto tengo" es get_balances; "cuánto me queda" es get_money_status.
 - "por pagar": lo registrado pendiente de pago más lo presupuestado que todavía no se registra (líneas de Gasto).
 - "según tu presupuesto": ingresos menos lo comprometido; dice Sobra o Falta.
 - "Vas $X mejor/peor": cuánto se separan tus cuentas de tu presupuesto.
@@ -154,6 +155,8 @@ const GLOSARIO = `GLOSARIO (las palabras del dashboard; úsalas igual):
 const EJEMPLOS = `EJEMPLOS (pregunta -> herramienta):
 - "cuánto me queda" / "cuánto queda de dinero" / "cómo voy" / "resumen" -> get_money_status {}
 - "me alcanza para 5000 de la tarjeta?" -> get_money_status {"amount":5000}
+- "cuánto tengo" / "cuánto dinero hay" / "saldos" / "cuánto tenemos en el banco" -> get_balances {} (di el total, cada cuenta, lo que falta por pagar y lo libre; si preguntan también por lo que deben en tarjetas, suma list_credits en el mismo paso)
+- "cuánto hay en BBVA" -> get_balances {"account":"BBVA"}
 - "cuánto puedo gastar al día" -> get_money_status {} (usa perDay; si falta dinero, dilo)
 - "qué pagos vienen" / "qué falta pagar" -> get_upcoming_payments {}
 - "y la quincena pasada?" (después de hablar de dinero) -> la misma herramienta con {"period":"anterior"}
