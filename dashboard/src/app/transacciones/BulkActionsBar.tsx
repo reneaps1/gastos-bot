@@ -1,5 +1,5 @@
 'use client'
-import { CalendarRange, Tag, User, Wallet, CheckCheck, Unlink, Trash2, X } from 'lucide-react'
+import { CalendarRange, Landmark, Tag, User, Wallet, CheckCheck, Unlink, Trash2, X } from 'lucide-react'
 import { formatMXN } from '@/lib/utils'
 import type { ResumenSeleccion } from './resumen-seleccion'
 
@@ -25,9 +25,11 @@ interface Props {
   quincenas: AccionOpcion[]
   categorias: AccionOpcion[]
   users: AccionOpcion[]
+  cuentas: AccionOpcion[]
   onMoverQuincena: (value: string) => void
   onCambiarCategoria: (value: string) => void
   onCambiarUsuario: (value: string) => void
+  onCambiarCuenta: (value: string) => void
   onAsignarLinea: () => void
   onQuitarAsignacion: () => void
   onEstatus: (estatus: 'Pagado' | 'Pendiente') => void
@@ -91,8 +93,8 @@ function AccionBoton({ icon, label, onClick, disabled, tono = 'indigo' }: {
 }
 
 export function BulkActionsBar({
-  count, progress, resumen, quincenas, categorias, users,
-  onMoverQuincena, onCambiarCategoria, onCambiarUsuario,
+  count, progress, resumen, quincenas, categorias, users, cuentas,
+  onMoverQuincena, onCambiarCategoria, onCambiarUsuario, onCambiarCuenta,
   onAsignarLinea, onQuitarAsignacion, onEstatus, onEliminar, onClear,
 }: Props) {
   const corriendo = progress !== null
@@ -127,6 +129,11 @@ export function BulkActionsBar({
           options={categorias} onPick={onCambiarCategoria} disabled={corriendo} />
         <AccionSelect icon={<User size={13} />} label="Usuario"
           options={users} onPick={onCambiarUsuario} disabled={corriendo} />
+        {/* De que cuenta salio. Sin esto no hay forma practica de arreglar los
+            movimientos anteriores a la cuenta por gasto (2026-12-15), y
+            mientras no la tengan no mueven ningun saldo. */}
+        <AccionSelect icon={<Landmark size={13} />} label="Cuenta"
+          options={cuentas} onPick={onCambiarCuenta} disabled={corriendo} />
         <AccionBoton icon={<CheckCheck size={13} />} label="Pagado" tono="emerald"
           onClick={() => onEstatus('Pagado')} disabled={corriendo} />
         <AccionBoton icon={<CheckCheck size={13} />} label="Pendiente" tono="amber"

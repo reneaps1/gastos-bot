@@ -805,7 +805,12 @@ async function getBalances(args = {}) {
       }
     })
     .filter(a => a.balance !== 0 || a.atCut !== 0)
-  const total = redondear(accounts.reduce((s, a) => s + a.balance, 0))
+  const accountsSubtotal = redondear(accounts.reduce((s, a) => s + a.balance, 0))
+  // Lo que no dice de que cuenta salio no se puede repartir, pero si descontar:
+  // el dinero ya se movio. Sin esto el total se lee como si no se hubiera
+  // gastado. Misma regla que el dashboard en dashboard/src/lib/saldos.ts.
+  const unassignedNet = redondear(estimado.ingresosSinCuenta - estimado.sinCuenta)
+  const total = redondear(accountsSubtotal + unassignedNet)
 
   if (args.account) {
     const buscado = normalize(args.account)
@@ -829,6 +834,8 @@ async function getBalances(args = {}) {
     cutDate,
     cutAgeDays: finanzas.diasEntre(cutDate, fechaMexico()),
     accounts,
+    accountsSubtotal,
+    unassignedNet,
     totalInAccounts: total,
     period: period?.codigo || null,
     remainingToPay,
@@ -836,7 +843,7 @@ async function getBalances(args = {}) {
     spentWithoutAccountSinceCut: estimado.sinCuenta,
     incomeWithoutAccountSinceCut: estimado.ingresosSinCuenta,
     spentWithCardSinceCut: estimado.conTarjeta,
-    note: 'balance = saldo del último corte + ingresos − gastos pagados con esa cuenta. Es un CÁLCULO, no el saldo del banco: di de qué fecha es el corte. No ve traspasos, retiros, ahorro ni pagos de tarjeta. Si cutAgeDays > 7 o hay movimientos sin cuenta, dilo en una línea. totalInAccounts suma TODAS las cuentas aunque se haya pedido una. Lo que se debe en tarjetas sale de list_credits.',
+    note: 'balance = saldo del último corte + ingresos − gastos pagados con esa cuenta. Es un CÁLCULO, no el saldo del banco: di de qué fecha es el corte. No ve traspasos, retiros, ahorro ni pagos de tarjeta. Si cutAgeDays > 7 o hay movimientos sin cuenta, dilo en una línea. totalInAccounts = accountsSubtotal + unassignedNet: suma TODAS las cuentas (aunque se haya pedido una) y ya le aplica lo que no tiene cuenta, por eso puede no cuadrar con la suma de balance. Lo que se debe en tarjetas sale de list_credits.',
   }
 }
 
