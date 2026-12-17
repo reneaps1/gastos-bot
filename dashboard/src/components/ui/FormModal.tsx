@@ -1,6 +1,7 @@
 'use client'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
+import { nonModalLayerGuards } from '@/lib/non-modal-layer'
 
 interface Props {
   open: boolean
@@ -25,6 +26,7 @@ export function FormModal({ open, onOpenChange, title, children, maxWidthClass =
         <Dialog.Content
           className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 ${apilado ? 'z-[70]' : 'z-50'} bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto`}
           aria-describedby={undefined}
+          {...nonModalLayerGuards}
         >
           <div className="flex items-start justify-between gap-3 px-6 py-4 border-b border-slate-100 dark:border-slate-700 sticky top-0 bg-white dark:bg-slate-800 rounded-t-2xl z-10">
             <div className="min-w-0">

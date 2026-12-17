@@ -1,7 +1,9 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
-import { Calculator, Copy, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Calculator, Copy, GripHorizontal, X } from 'lucide-react'
 import { useCalculator } from '@/lib/use-calculator'
+import { useDraggablePanel } from '@/lib/use-draggable-panel'
+import { NON_MODAL_LAYER } from '@/lib/non-modal-layer'
 import { useToast } from './Toast'
 
 type Variant = 'default' | 'operator' | 'muted' | 'primary'
@@ -23,8 +25,8 @@ function CalcButton({ id, label, onClick, activeId, variant = 'default', classNa
 }) {
   const pressed = activeId === id
   return (
-    <button onClick={onClick}
-      className={`h-9 rounded-lg text-sm font-medium cursor-pointer transition-all active:scale-95 ${VARIANT_CLASS[variant]} ${
+    <button onClick={onClick} tabIndex={-1} onMouseDown={e => e.preventDefault()}
+      className={`h-10 rounded-lg text-sm font-medium cursor-pointer transition-all active:scale-95 ${VARIANT_CLASS[variant]} ${
         pressed ? 'ring-2 ring-indigo-400 dark:ring-indigo-500 scale-95' : ''
       } ${className}`}>
       {label}
@@ -32,17 +34,43 @@ function CalcButton({ id, label, onClick, activeId, variant = 'default', classNa
   )
 }
 
+const PANEL_WIDTH = 264
+const PANEL_HEIGHT = 420
+
 // Widget global de calculadora, montado una sola vez en Providers.tsx (ver ahi
 // el porque) para que sobreviva a la navegacion entre paginas. Solo escritorio
-// -- en movil no hay espacio para un panel anclado al lateral.
+// -- en movil no hay espacio para un panel flotante.
+//
+// Es una capa NO modal: se usa mientras se captura en otro campo, asi que no
+// atrapa el foco, no bloquea el scroll y -- a proposito -- no se cierra al
+// hacer clic fuera. Un clic fuera es justamente el flujo normal (ir al campo
+// Monto y seguir escribiendo); cerrar ahi haria la herramienta inservible.
 export function CalculatorWidget() {
   const [open, setOpen] = useState(false)
   const [activeId, setActiveId] = useState<KeyId | null>(null)
   const flashTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const launcherRef = useRef<HTMLButtonElement>(null)
   const lastInputRef = useRef<HTMLInputElement | null>(null)
   const { toast } = useToast()
   const { display, expression, error, inputDigit, operate, percent, equals, clear, backspace } = useCalculator()
+  const { pos, dragging, handleProps } = useDraggablePanel('milo:calc:pos', {
+    width: PANEL_WIDTH,
+    // Donde vivia antes el panel: pegado a la derecha y centrado vertical,
+    // para que el cambio a flotante no desoriente.
+    initial: (vw, vh) => ({ x: vw - PANEL_WIDTH - 44, y: Math.max(8, (vh - PANEL_HEIGHT) / 2) }),
+  })
+
+  // Al cerrar, el foco vuelve a quien abrio la capa -- pero solo si estaba
+  // dentro del panel. Si el usuario seguia escribiendo en un campo (el caso de
+  // Esc con el foco en Monto), cerrar la calculadora no debe sacarlo de ahi.
+  const close = useCallback(() => {
+    setOpen(false)
+    const active = document.activeElement
+    if (!active || active === document.body || panelRef.current?.contains(active)) {
+      launcherRef.current?.focus()
+    }
+  }, [])
 
   // Resalta brevemente el boton correspondiente -- asi se ve que tecla se
   // registro tambien cuando se usa el teclado, no solo al hacer clic.
@@ -79,6 +107,14 @@ export function CalculatorWidget() {
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable
     }
     function onKeyDown(e: KeyboardEvent) {
+      // Esc cierra aunque el foco este en un campo: tener el panel abierto
+      // mientras se escribe en Monto es el caso normal, y antes la guarda de
+      // abajo se comia el Escape justo ahi.
+      if (e.key === 'Escape') { e.preventDefault(); close(); return }
+      // Los acordes son del navegador, no de la calculadora. Sin esto,
+      // Ctrl+C entraba por la rama de "C" (borraba y bloqueaba copiar) y
+      // Ctrl+X por la de "x" (escribia un × y bloqueaba cortar).
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       if (isEditing(document.activeElement)) return
       const key = e.key
       if (key >= '0' && key <= '9') { e.preventDefault(); flash(key as KeyId); inputDigit(key); return }
@@ -91,11 +127,10 @@ export function CalculatorWidget() {
       if (key === 'Enter' || key === '=') { e.preventDefault(); flash('='); equals(); return }
       if (key === 'Backspace') { e.preventDefault(); flash('⌫'); backspace(); return }
       if (key.toLowerCase() === 'c') { e.preventDefault(); flash('C'); clear(); return }
-      if (key === 'Escape') { e.preventDefault(); setOpen(false); return }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, inputDigit, operate, percent, equals, clear, backspace])
+  }, [open, close, inputDigit, operate, percent, equals, clear, backspace])
 
   function handleCopy() {
     navigator.clipboard.writeText(display)
@@ -120,19 +155,33 @@ export function CalculatorWidget() {
 
   return (
     <div className="hidden md:block">
-      <button onClick={() => setOpen(o => !o)}
-        aria-label={open ? 'Cerrar calculadora' : 'Abrir calculadora'}
-        className="fixed right-0 top-1/2 -translate-y-1/2 z-[60] flex items-center justify-center w-9 h-14 rounded-l-xl border border-r-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 shadow-lg hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer transition-colors">
+      {/* Nombre estable: el estado lo comunica aria-expanded. Si el label
+          cambiara a "Cerrar", habria dos controles con el mismo nombre
+          (este y la X del panel) haciendo exactamente lo mismo. */}
+      <button ref={launcherRef} onClick={() => open ? close() : setOpen(true)}
+        onMouseDown={e => e.preventDefault()}
+        {...{ [NON_MODAL_LAYER]: '' }}
+        aria-label="Calculadora"
+        aria-expanded={open}
+        title="Calculadora -- teclado numerico, Enter para =, Esc para cerrar"
+        className="fixed right-0 top-1/2 -translate-y-1/2 z-[60] pointer-events-auto flex items-center justify-center w-9 h-14 rounded-l-xl border border-r-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 shadow-lg hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer transition-colors">
         <Calculator size={18} />
       </button>
 
-      {open && (
+      {open && pos && (
         <div ref={panelRef}
-          className="fixed right-9 top-1/2 -translate-y-1/2 z-[60] w-64 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-l-2xl shadow-xl overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-700">
-            <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">Calculadora</span>
-            <button onClick={() => setOpen(false)} aria-label="Cerrar"
-              className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer">
+          {...{ [NON_MODAL_LAYER]: '' }}
+          role="dialog" aria-modal="false" aria-label="Calculadora"
+          style={{ left: pos.x, top: pos.y, width: PANEL_WIDTH }}
+          className={`fixed z-[60] pointer-events-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden ${dragging ? 'select-none' : ''}`}>
+          <div {...handleProps}
+            className={`flex items-center justify-between gap-2 pl-4 pr-2 py-2 border-b border-slate-200 dark:border-slate-700 touch-none select-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}>
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
+              <GripHorizontal size={14} className="text-slate-300 dark:text-slate-600" />
+              Calculadora
+            </span>
+            <button onClick={close} aria-label="Cerrar calculadora"
+              className="flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:text-slate-300 dark:hover:bg-slate-700 cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
               <X size={16} />
             </button>
           </div>
@@ -175,11 +224,11 @@ export function CalculatorWidget() {
           </div>
 
           <div className="flex gap-2 px-4 pb-4">
-            <button onClick={handleCopy}
+            <button onClick={handleCopy} onMouseDown={e => e.preventDefault()}
               className="flex-1 flex items-center justify-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition-colors">
               <Copy size={13} /> Copiar
             </button>
-            <button onClick={handleInsert}
+            <button onClick={handleInsert} onMouseDown={e => e.preventDefault()}
               className="flex-1 text-xs font-medium px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer transition-colors">
               Usar aquí
             </button>
