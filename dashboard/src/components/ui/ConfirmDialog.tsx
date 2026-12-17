@@ -1,5 +1,6 @@
 'use client'
 import * as Dialog from '@radix-ui/react-dialog'
+import { nonModalLayerGuards } from '@/lib/non-modal-layer'
 
 interface Props {
   open: boolean
@@ -21,6 +22,7 @@ export function ConfirmDialog({
         <Dialog.Content
           className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-6 w-full max-w-sm"
           aria-describedby="confirm-desc"
+          {...nonModalLayerGuards}
         >
           <Dialog.Title className="text-lg font-semibold text-slate-800 dark:text-slate-100 mb-2">
             {title}
