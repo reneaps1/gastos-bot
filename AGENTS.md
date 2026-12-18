@@ -723,6 +723,47 @@ El rojo queda reservado para lo unico que pide accion. El ambar ya significa
 "pendiente" en el resto de la app. `pctColor`/`pctTextColor` (sin tipo) siguen
 para el Inicio y los totales, que solo agregan gastos.
 
+#### Segunda vuelta: faltaban los otros dos rojos (mismo dia)
+
+Con eso arreglado Rene mando la tabla completa: "lo sigo viendo en rojo". El
+cambio de arriba solo tocaba el % y la celda de saldo; el rojo que le molestaba
+salia de otros dos lugares.
+
+1. `montoTipoColor()` pintaba de rojo **todo** monto de una linea de Gasto,
+   pasara lo que pasara: `Super` al 35 % se veia igual que una linea al 204 %.
+   Era una convencion de "dinero que sale", pero le quitaba el significado al
+   rojo justo en la columna de al lado.
+2. `pctTextColor` ponia rojo desde 90 %, asi que una linea **cubierta exacta**
+   (una deuda fija pagada al peso: 100 %, restante $0.00) gritaba igual que una
+   excedida. Era literal lo que Rene habia pedido desde el principio: "solo es
+   bueno saber q ya se cerro".
+
+Decisiones de Rene: **azul** para los dos, el mismo azul para Gasto y Ahorro, y
+la celda de una linea cubierta dice **"Cubierta $0.00"**.
+
+| Estado de la linea | Color |
+|---|---|
+| Gasto excedido (mas de 100 %) | rojo, "Excedido" |
+| Gasto cubierto exacto (restante $0.00) | azul, "Cubierta" |
+| Gasto apretado (70 a 100 %) | ambar |
+| Gasto holgado (hasta 70 %) | verde, "Restante" |
+| Montos Presupuestado y Real | azul en Gasto y Ahorro, verde en Ingreso |
+
+El umbral del rojo subio de **90 % a 100 %**: estar al 95 % todavia tiene
+margen, y para eso esta el ambar. Como `pctColor`/`pctTextColor` las comparten
+el Inicio y los totales, la escala nueva aplica ahi tambien.
+
+**"Cubierta" se decide con el porcentaje que SE LEE, no con el crudo**
+(`esCubierta`): la pantalla imprime `pct.toFixed(0)`, que muestra "100%" desde
+99.5, asi que el color corta en 99.5. Sin eso, dos filas que dicen "100%"
+saldrian de distinto color sin nada visible que lo explique. Por el otro lado,
+100.4 tambien se lee "100%" pero SI se paso, y ahi el rojo es correcto.
+`saldoLinea` usa la misma idea con medio centavo de tolerancia, el corte con el
+que `excedido` ya viene redondeado.
+
+Lo que **no** se toco: `src/app/deudas/page.tsx` tiene su propio `pctColor`
+local, donde el porcentaje es lo pagado de una deuda y mas es mejor.
+
 **La etiqueta va a la vista en las tarjetas de movil**, no solo en el `title`:
 el color solo no distingue "me pase en un gasto" de "entro de mas", y no le
 sirve a quien no distingue colores.
