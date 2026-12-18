@@ -5,6 +5,7 @@ import { formatMXN, formatDateStr } from '@/lib/utils'
 import { getMexicoDateString } from '@/lib/quincena-selection'
 import { useToast } from '@/components/Toast'
 import { EditarTransaccionModal } from '@/components/ui/EditarTransaccionModal'
+import { excederEsBueno, saldoLinea } from '@/lib/presupuesto-colores'
 
 // Detalle de las transacciones que componen el real de una partida de
 // presupuesto. Consulta solo por presupuestoId (sin filtro de tipo), que es
@@ -298,12 +299,28 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
   // usa /api/presupuestos, asi que deberia coincidir con `real`. Si no coincide
   // se avisa en vez de mostrar dos numeros distintos sin explicacion.
   const descuadre = !loading && !error && Math.abs(total - partida.real) > 0.01
-  const esGastoAbierta = partida.categoriaTipo === 'Gasto' && partida.estadoLinea === 'Abierta'
-  // Mismo criterio que el boton de traspaso en presupuesto/page.tsx: solo
-  // lineas de Gasto abiertas con saldo sin gastar pueden donar.
-  const puedeTraspasar = onTraspasar != null && esGastoAbierta && restante > 0
-  const puedeAjustar = onAjustado != null && esGastoAbierta
-  const puedeCancelar = onCancelado != null && esGastoAbierta
+  // Ajustar, ajustar al real y cancelar valen para cualquier tipo de linea:
+  // un ingreso que entro distinto a lo planeado necesita exactamente lo mismo
+  // que un gasto. Ninguna de las dos rutas (PUT /api/presupuestos/[id] y
+  // /resolver) filtra por tipo -- el candado era solo de interfaz y dejaba las
+  // lineas de Ingreso sin una sola accion.
+  const esLineaAbierta = partida.estadoLinea === 'Abierta'
+  // El traspaso SI sigue siendo solo de Gasto, como en presupuesto/page.tsx:
+  // mueve presupuesto entre lineas de gasto y valida que la donante no quede
+  // por debajo de lo ya gastado. El "restante" de un ingreso es dinero que
+  // todavia no llega, no saldo libre que se pueda prestar.
+  const puedeTraspasar = onTraspasar != null && partida.categoriaTipo === 'Gasto' && esLineaAbierta && restante > 0
+  const puedeAjustar = onAjustado != null && esLineaAbierta
+  const puedeCancelar = onCancelado != null && esLineaAbierta
+  const esBuenoExceder = excederEsBueno(partida.categoriaTipo)
+  // El verbo cambia con el tipo: un gasto se "gasta", un ingreso se "recibe" y
+  // un ahorro se "guarda". Sin esto, el detalle de Salario decia "lo ya
+  // gastado" sobre una nomina.
+  const verboReal = partida.categoriaTipo === 'Ingreso' ? 'recibido' : partida.categoriaTipo === 'Ahorro' ? 'guardado' : 'gastado'
+  const saldo = saldoLinea(restante, partida.categoriaTipo)
+  // Que lado de la desviacion contra el plan original merece ambar: en un
+  // gasto, haberse pasado; en un ingreso o un ahorro, haberse quedado corto.
+  const desviacionAvisa = esBuenoExceder ? desviacionOriginal < 0 : desviacionOriginal > 0
   // "Ajustar al real": deja el Vigente igual a lo gastado, sin teclear el
   // monto. Con real 0 no aplica (la API no acepta un vigente de 0; para eso
   // esta Cancelar linea) y sin diferencia no hay nada que ajustar.
@@ -313,14 +330,14 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
   async function guardarAjuste(alReal = false) {
     const nuevo = alReal ? partida.real : parseFloat(montoAjuste)
     if (isNaN(nuevo) || nuevo < partida.real) {
-      toast(`No puede quedar por debajo de lo ya gastado (${formatMXN(partida.real)})`, 'error')
+      toast(`No puede quedar por debajo de lo ya ${verboReal} (${formatMXN(partida.real)})`, 'error')
       return
     }
     setGuardando(true)
     try {
       const res = await fetch(`/api/presupuestos/${partida.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ montoRevisado: nuevo, motivoCambio: alReal ? 'Ajuste al gasto real' : (motivoAjuste.trim() || undefined) }),
+        body: JSON.stringify({ montoRevisado: nuevo, motivoCambio: alReal ? (partida.categoriaTipo === 'Gasto' ? 'Ajuste al gasto real' : 'Ajuste al real') : (motivoAjuste.trim() || undefined) }),
       })
       if (!res.ok) throw new Error()
       toast(alReal ? `Vigente ajustado al real: ${formatMXN(nuevo)}` : 'Monto vigente ajustado')
@@ -422,11 +439,13 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
                 El vigente pasa de <span className="font-semibold tabular-nums">{formatMXN(presupuestado)}</span> a{' '}
                 <span className="font-semibold tabular-nums">{formatMXN(partida.real)}</span>{' '}
                 <span className={restante > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                  ({restante > 0 ? `libera ${formatMXN(restante)}` : `sube ${formatMXN(-restante)}`})
+                  ({restante > 0
+                    ? (partida.categoriaTipo === 'Gasto' ? `libera ${formatMXN(restante)}` : `baja ${formatMXN(restante)}`)
+                    : `sube ${formatMXN(-restante)}`})
                 </span>
               </p>
               <p className="text-[11px] text-indigo-600/80 dark:text-indigo-400/80">
-                La línea queda sin saldo restante. El Original ({formatMXN(original)}) no cambia y el ajuste queda en el historial.
+                La línea queda sin diferencia contra el vigente. El Original ({formatMXN(original)}) no cambia y el ajuste queda en el historial.
               </p>
               <div className="flex items-center gap-2 justify-end">
                 <button onClick={() => setAccionActiva(null)} disabled={guardando}
@@ -498,20 +517,18 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
           </p>
         </div>
         <div className="rounded-xl bg-slate-50 dark:bg-slate-700/40 px-3 py-2">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-            {restante < 0 ? 'Excedido' : 'Restante'}
-          </p>
-          <p className={`text-sm font-bold tabular-nums ${restante < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-            {formatMXN(Math.abs(restante))}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">{saldo.etiqueta}</p>
+          <p className={`text-sm font-bold tabular-nums ${saldo.clase}`}>
+            {saldo.signo}{formatMXN(Math.abs(restante))}
           </p>
           <p className="text-[10px] text-slate-400 dark:text-slate-500">contra vigente</p>
         </div>
       </div>
 
       {fueRevisado && (
-        <div className={`mb-3 rounded-xl border px-3 py-2.5 ${desviacionOriginal > 0 ? 'border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/20' : 'border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/20'}`}>
-          <p className={`text-xs font-medium ${desviacionOriginal > 0 ? 'text-amber-800 dark:text-amber-300' : 'text-emerald-800 dark:text-emerald-300'}`}>
-            {ejecucionVigentePct != null ? `Has usado ${ejecucionVigentePct.toFixed(0)}% del presupuesto vigente.` : 'Presupuesto vigente ajustado.'}
+        <div className={`mb-3 rounded-xl border px-3 py-2.5 ${desviacionAvisa ? 'border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/20' : 'border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/20'}`}>
+          <p className={`text-xs font-medium ${desviacionAvisa ? 'text-amber-800 dark:text-amber-300' : 'text-emerald-800 dark:text-emerald-300'}`}>
+            {ejecucionVigentePct != null ? `Has ${verboReal} ${ejecucionVigentePct.toFixed(0)}% del presupuesto vigente.` : 'Presupuesto vigente ajustado.'}
             {' '}Frente al plan original, el real está {desviacionOriginal >= 0 ? 'arriba' : 'abajo'} por {formatMXN(Math.abs(desviacionOriginal))}
             {desviacionOriginalPct != null ? ` (${Math.abs(desviacionOriginalPct).toFixed(1)}%)` : ''}.
           </p>
@@ -614,7 +631,7 @@ export function DetalleGastoContent({ partida, onTraspasar, onAjustado, onCancel
         <>
           {descuadre && (
             <p className="mb-3 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 rounded-lg px-3 py-2">
-              El total del detalle ({formatMXN(total)}) no coincide con el gastado mostrado
+              El total del detalle ({formatMXN(total)}) no coincide con el real mostrado
               ({formatMXN(partida.real)}). Recarga la página para refrescar los datos.
             </p>
           )}
