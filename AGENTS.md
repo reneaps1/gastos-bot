@@ -274,6 +274,34 @@ La logica de "que cuenta como roto" vive en `src/telegramHealth.js` (sin depende
 
 **Limitacion conocida**: cada ping despierta el servicio y Render lo mantiene arriba ~15 min, asi que con corridas cada 30 min el servicio queda despierto aproximadamente la mitad del tiempo (~360 h/mes). Sumado a los otros servicios free puede acercarse al limite de 750 h/mes del workspace. Si eso pasa, baja el cron a cada hora.
 
+### Como leer un 503 del dashboard (2026-12-18)
+
+El 2026-12-18 el dashboard contesto **503 Service Unavailable** con la pagina en
+blanco. No era el codigo ni el deploy: era un incidente de Render,
+"Free services not spinning up and delayed deploys for new free services", abierto
+a las 17:31 UTC y con `Web Services - Free Tier` en partial_outage en las cinco
+regiones. El servicio habia arrancado bien 4 minutos antes (`Your service is live`,
+`No pending migrations to apply`), se durmio a los 15 minutos sin trafico y ya no
+se pudo despertar.
+
+Lo que distingue un 503 de otro es la cabecera de respuesta, no el texto del
+navegador (Firefox pinta igual cualquier 503 con cuerpo vacio):
+
+```bash
+curl -s -o /dev/null -D - https://gastos-dashboard-tfxp.onrender.com/login | grep -i x-render-routing
+```
+
+| Señal | Que es | Que hacer |
+|---|---|---|
+| Tarda mas de un minuto y luego carga | Arranque en frio del plan free (`npm start` corre `prisma generate` y tres pasos de migracion antes de Next) | Esperar y recargar |
+| `x-render-routing: hibernate-wake-error` en menos de un segundo, `content-length: 0`, y **los otros servicios free igual** | Render no logra despertar instancias free | Revisar `status.render.com`; no hay nada que arreglar en el repo |
+| `429` en menos de medio segundo a una llamada del bot | El dashboard dormido (ver "El dashboard dormido le contesta 429 al bot") | Ya lo maneja `src/dashboardApi.js` |
+
+La prueba de que es de plataforma y no nuestra: el mismo `curl` contra
+`gastos-bot-csca`, `milo-telegram-bot` y cualquier otro servicio free del workspace
+contesta lo mismo. Un 503 que si llega a la app aparece en los logs de peticion;
+este no aparece, porque lo contesta el borde de Render.
+
 ### Resumen diario: GitHub atrasa los crons horas
 
 `.github/workflows/resumen-diario.yml` esta programado a las 20:00 de Mexico, pero GitHub atrasa los crons de este repo **horas**, no minutos: el watchdog "cada 30 min" corre en la practica cada 4-8 h, y el resumen de las 8 pm del 2026-11-03 llego a las 2:20 am del dia 4. Como el bot resumia "la fecha de hoy", conto el dia 4 (recien empezado) y dijo "Hoy no registraste gastos" con el gasto de Gas del dia 3 en la base.
