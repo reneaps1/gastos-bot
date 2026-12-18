@@ -22,7 +22,7 @@ import {
   runBulk, planMoverQuincena, agruparPorQuincenaYTipo, leerClaveGrupoTipo, resumenBulk,
   type PlanMoverQuincena,
 } from '@/lib/transacciones-bulk'
-import { BulkActionsBar } from './BulkActionsBar'
+import { BulkActionsBar, SIN_ASIGNAR } from './BulkActionsBar'
 import { MoverQuincenaDialog } from './MoverQuincenaDialog'
 import { AsignarLineaDialog, type DecisionCategoria } from './AsignarLineaDialog'
 
@@ -636,6 +636,31 @@ export default function TransaccionesPage() {
     })
   }
 
+  // De que cuenta salio el dinero. Es la accion que faltaba para poder arreglar
+  // en bloque los movimientos anteriores a la cuenta por gasto (2026-12-15):
+  // sin cuenta no mueven ningun saldo y solo salen en el aviso de /saldos.
+  //
+  // Una compra con tarjeta NO lleva cuenta (ver src/cuentaGasto.js: "nunca las
+  // dos"), porque no baja el saldo de nadie hasta que se paga la tarjeta. El
+  // PUT desligaria el credito si le mandamos cuenta, asi que esas filas se
+  // saltan aqui y el resumen dice cuantas fueron, en vez de soltar el enlace a
+  // la tarjeta sin avisar.
+  function bulkCuenta(valor: string) {
+    const nuevo = valor === SIN_ASIGNAR ? null : parseInt(valor)
+    const conTarjeta = selectedTxs.filter(t => t.creditoId != null)
+    const filas = selectedTxs.filter(t => t.creditoId == null && (t.cuentaId ?? null) !== nuevo)
+    if (filas.length === 0 && conTarjeta.length > 0) {
+      toast('Las seleccionadas son compras con tarjeta: no salen de una cuenta hasta que se paga la tarjeta.', 'error')
+      return
+    }
+    void ejecutarBulk(filas, () => ({ cuentaId: nuevo }), {
+      uno: nuevo === null ? 'quedo sin cuenta' : 'asignada',
+      varias: nuevo === null ? 'quedaron sin cuenta' : 'asignadas',
+      extra: conTarjeta.length > 0 ? [`${conTarjeta.length} con tarjeta`] : undefined,
+      omitidas: selectedTxs.length - filas.length - conTarjeta.length,
+    })
+  }
+
   // Quitar la asignacion es legal para cualquier fila sin importar quincena ni
   // categoria, asi que no necesita agrupar nada -- y es el deshacer mas rapido
   // de una asignacion masiva equivocada.
@@ -905,6 +930,11 @@ export default function TransaccionesPage() {
   const opcionesUsuario: InlineOption[] = useMemo(
     () => users.map(u => ({ value: u.id.toString(), label: u.nombre })),
     [users],
+  )
+
+  const opcionesCuenta: InlineOption[] = useMemo(
+    () => cuentas.map(c => ({ value: c.id.toString(), label: c.nombre })),
+    [cuentas],
   )
 
   const opcionesMetodo: InlineOption[] = useMemo(
@@ -1195,9 +1225,11 @@ export default function TransaccionesPage() {
           quincenas={opcionesQuincena}
           categorias={opcionesCategoria}
           users={[{ value: SIN_USUARIO, label: 'Sin asignar' }, ...opcionesUsuario]}
+          cuentas={[{ value: SIN_ASIGNAR, label: 'Sin cuenta' }, ...opcionesCuenta]}
           onMoverQuincena={v => abrirMoverQuincena(selectedTxs, parseInt(v))}
           onCambiarCategoria={v => abrirCambiarCategoria(selectedTxs, v)}
           onCambiarUsuario={v => bulkUsuario(v === SIN_USUARIO ? '' : v)}
+          onCambiarCuenta={bulkCuenta}
           onAsignarLinea={abrirAsignarLinea}
           onQuitarAsignacion={bulkQuitarAsignacion}
           onEstatus={bulkEstatus}
@@ -1815,6 +1847,16 @@ export default function TransaccionesPage() {
                 <option value="">Sin cuenta</option>
                 {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
               </select>
+              {/* Guardar sin cuenta es legal (a veces de verdad no se sabe),
+                  pero tiene una consecuencia que no se ve desde aqui: en
+                  /saldos el movimiento no mueve ninguna cuenta, solo baja el
+                  total. Decirlo aqui es mas barato que descubrirlo despues
+                  con 92 movimientos sin asignar. */}
+              {!form.cuentaId && (
+                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                  Sin cuenta no mueve el saldo de ninguna cuenta en Saldos.
+                </p>
+              )}
             </div>
           )}
 

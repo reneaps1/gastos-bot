@@ -18,6 +18,8 @@ interface VistaSaldos {
   base: { snapshotId: number; fechaCorte: string } | null
   diasDelCorte: number | null
   cuentas: SaldoCuenta[]
+  totalDesglosado: number
+  netoSinAsignar: number
   totalEnCuentas: number
   sinCuenta: { gastos: Conteo; ingresos: Conteo }
   tarjetas: SaldoTarjeta[]
@@ -127,6 +129,16 @@ export default function SaldosPage() {
   const cuentas = datos.cuentas.filter(conAlgo)
   const vacias = datos.cuentas.filter(c => c.activa && !conAlgo(c))
   const dias = datos.diasDelCorte ?? 0
+  // El total ya trae descontado lo que no tiene cuenta; el desglose no puede
+  // (no se sabe de cual salio). Si no se dice, las tarjetas no cuadran con la
+  // cifra de arriba.
+  // Ojo: `datos.neto` es otra cosa (cuentas menos tarjetas). Esto es solo el
+  // efecto de lo que no tiene cuenta.
+  const sinAsignar = datos.netoSinAsignar
+  const notaEnCuentas = `Corte del ${formatDate(datos.base.fechaCorte)} + ingresos − gastos`
+    + (sinAsignar === 0 ? '' : sinAsignar < 0
+      ? ` · ya le resta ${formatMXN(Math.abs(sinAsignar))} sin cuenta`
+      : ` · ya le suma ${formatMXN(sinAsignar)} sin cuenta`)
 
   return (
     <div>
@@ -134,7 +146,7 @@ export default function SaldosPage() {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Cifra etiqueta="En cuentas" valor={formatMXN(datos.totalEnCuentas)} testId="saldos-total"
-          nota={`Corte del ${formatDate(datos.base.fechaCorte)} + ingresos − gastos`} />
+          nota={notaEnCuentas} />
         <Cifra etiqueta={`Falta por pagar${datos.quincena ? ` (${datos.quincena.codigo})` : ''}`} valor={formatMXN(datos.faltaPorPagar)} testId="saldos-falta"
           nota="Lo que aún no se paga del presupuesto" />
         <Cifra etiqueta="Libre" valor={formatMXN(datos.libre)} testId="saldos-libre" tono={datos.libre >= 0 ? 'bien' : 'mal'}
@@ -158,16 +170,21 @@ export default function SaldosPage() {
         <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300" data-testid="saldos-sin-cuenta">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span>
-            Movimientos sin cuenta desde el corte, que estos saldos no incluyen:{' '}
+            Movimientos sin cuenta desde el corte. Ya están restados del total de arriba, pero no se pueden repartir entre las cuentas porque no se sabe de cuál salieron:{' '}
             {sinCuenta.gastos.movimientos > 0 && <>{formatMXN(sinCuenta.gastos.total)} en {sinCuenta.gastos.movimientos} gasto{sinCuenta.gastos.movimientos === 1 ? '' : 's'}</>}
             {sinCuenta.gastos.movimientos > 0 && sinCuenta.ingresos.movimientos > 0 && ' y '}
             {sinCuenta.ingresos.movimientos > 0 && <>{formatMXN(sinCuenta.ingresos.total)} en {sinCuenta.ingresos.movimientos} ingreso{sinCuenta.ingresos.movimientos === 1 ? '' : 's'}</>}
-            . En Transacciones, el filtro Cuenta → Sin cuenta los muestra.
+            . En Transacciones, el filtro Cuenta → Sin cuenta los muestra; con la selección múltiple se les asigna cuenta en bloque.
           </span>
         </div>
       )}
 
       <h2 className="mb-2 mt-6 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Cuentas</h2>
+      {sinAsignar !== 0 && (
+        <p className="mb-2 text-xs text-slate-500 dark:text-slate-400" data-testid="saldos-desglose">
+          Las cuentas suman {formatMXN(datos.totalDesglosado)}. El total de arriba es esa suma {sinAsignar < 0 ? 'menos' : 'más'} {formatMXN(Math.abs(sinAsignar))} de movimientos sin cuenta asignada.
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {cuentas.map(c => {
           const Icono = resolveCuentaIcon(c.icono)

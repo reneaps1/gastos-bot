@@ -225,7 +225,11 @@ async function main() {
   const base2 = liq8.accounts.find(a => a.account === 'Banamex').amount
   check('suma ingresos y resta gastos de la cuenta', bal.ok && b2?.received === 1000 && b2?.spent === 690.34 && b2?.balance === Math.round((base2 + 1000 - 690.34) * 100) / 100, JSON.stringify(b2))
   check('el Ahorro y lo pendiente no entran', b2?.atCut === base2, JSON.stringify(b2))
-  check('el total es la suma de los saldos', bal.totalInAccounts === Math.round(bal.accounts.reduce((s, a) => s + a.balance, 0) * 100) / 100, JSON.stringify(bal))
+  check('el subtotal es la suma de los saldos', bal.accountsSubtotal === Math.round(bal.accounts.reduce((s, a) => s + a.balance, 0) * 100) / 100, JSON.stringify(bal))
+  // Lo que no dice de que cuenta salio no se reparte, pero si se descuenta: el
+  // dinero ya se movio. Sin esto el total se lee como si no se hubiera gastado.
+  check('el neto sin cuenta es ingresos - gastos', bal.unassignedNet === 130, JSON.stringify(bal))
+  check('el total descuenta lo que no tiene cuenta', bal.totalInAccounts === Math.round((bal.accountsSubtotal + bal.unassignedNet) * 100) / 100, JSON.stringify(bal))
   check('libre = total - por pagar', bal.free === Math.round((bal.totalInAccounts - bal.remainingToPay) * 100) / 100, JSON.stringify(bal))
   check('avisa lo que quedo sin cuenta', bal.spentWithoutAccountSinceCut === 120 && bal.incomeWithoutAccountSinceCut === 250, JSON.stringify(bal))
   check('trae la fecha y la edad del corte', !!bal.cutDate && typeof bal.cutAgeDays === 'number', JSON.stringify(bal))

@@ -149,6 +149,16 @@ export interface SaldoTarjeta {
 
 export interface VistaSaldos extends SaldosCalculados {
   diasDelCorte: number | null
+  /** Lo que suman las tarjetas de cuenta, sin tocar. */
+  totalDesglosado: number
+  /** Efecto neto de los movimientos que no dicen de que cuenta salieron
+   *  (ingresos menos gastos). Negativo = dinero que ya salio y no se sabe de
+   *  donde. */
+  netoSinAsignar: number
+  /** El desglose MAS el neto sin asignar. Es la cifra honesta: el desglose
+   *  solo no se puede presentar como "cuanto tengo" cuando hay gastos
+   *  registrados que ninguna cuenta absorbio -- se lee como si no se hubiera
+   *  gastado nada. */
   totalEnCuentas: number
   tarjetas: SaldoTarjeta[]
   deudaTarjetas: number
@@ -187,7 +197,12 @@ export async function calcularVistaSaldos(): Promise<VistaSaldos> {
     return { creditoId: c.id, nombre: c.nombre, saldo: redondear(saldo), sinProgramar: redondear(suelto), debe: redondear(saldo + suelto) }
   })
 
-  const totalEnCuentas = redondear(saldos.cuentas.reduce((s, c) => s + c.saldo, 0))
+  const totalDesglosado = redondear(saldos.cuentas.reduce((s, c) => s + c.saldo, 0))
+  // Los movimientos sin cuenta no se pueden repartir (no se sabe de cual
+  // salieron), pero si se pueden descontar del total: el dinero ya se movio.
+  // Por eso el desglose por cuenta NO los lleva y el total si.
+  const netoSinAsignar = redondear(saldos.sinCuenta.ingresos.total - saldos.sinCuenta.gastos.total)
+  const totalEnCuentas = redondear(totalDesglosado + netoSinAsignar)
   const deudaTarjetas = redondear(tarjetas.reduce((s, t) => s + t.debe, 0))
   const faltaPorPagar = quincena ? redondear(await faltaPorPagarDeQuincena(quincena.id)) : 0
   const diasDelCorte = saldos.base
@@ -197,6 +212,8 @@ export async function calcularVistaSaldos(): Promise<VistaSaldos> {
   return {
     ...saldos,
     diasDelCorte,
+    totalDesglosado,
+    netoSinAsignar,
     totalEnCuentas,
     tarjetas,
     deudaTarjetas,
