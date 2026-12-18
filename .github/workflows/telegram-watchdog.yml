@@ -26,7 +26,10 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Cada lectura de un servicio puede reintentarse una vez (20s de espera mas
+    # otro intento), y el dashboard tarda hasta 2 min en despertar: con 5 el job
+    # se cortaba a la mitad justo en una caida.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -39,4 +42,7 @@ jobs:
           TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
           TELEGRAM_EXPECTED_WEBHOOK_URL: ${{ secrets.TELEGRAM_EXPECTED_WEBHOOK_URL }}
           TELEGRAM_SERVICE_URL: ${{ secrets.TELEGRAM_SERVICE_URL }}
+          # Opcional: sin este secret el watchdog no vigila el dashboard y se
+          # comporta exactamente como antes.
+          DASHBOARD_SERVICE_URL: ${{ secrets.DASHBOARD_SERVICE_URL }}
         run: node scripts/watchdog-telegram.js

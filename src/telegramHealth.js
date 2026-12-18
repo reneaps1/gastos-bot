@@ -20,6 +20,23 @@ const ERROR_WINDOW_MS = 60 * 60 * 1000
 // no esta aceptando nada.
 const PENDING_THRESHOLD = 5
 
+// La firma de "Render no logro despertar la instancia". La pone el borde de
+// Render en la respuesta; el 503 NUNCA llega a la app, asi que no hay un solo
+// log del servicio que lo explique. Visto el 2026-12-18, con los tres servicios
+// contestando esto a la vez mientras el status page reportaba
+// "Free services not spinning up".
+const HIBERNATE_HEADER = 'hibernate-wake-error'
+
+const STATUS_PAGE_URL = 'https://status.render.com'
+
+// Una respuesta que el borde de Render contesto por no poder despertar el
+// servicio. No es lo mismo que "el servicio esta roto": el plan gratuito lo
+// duerme a los 15 min, asi que cada visita es un intento de despertarlo, y
+// cuando Render falla en eso el codigo del repo no tiene nada que ver.
+function noPudoDespertar(probe) {
+  return !!probe && probe.ok === false && String(probe.renderRouting || '').includes(HIBERNATE_HEADER)
+}
+
 function problem(code, severity, message, hint) {
   return { code, severity, message, hint }
 }
@@ -44,16 +61,43 @@ function describeDeliveryError(message) {
  * @param {object} input
  * @param {object|null} input.webhookInfo  `result` de getWebhookInfo, o null si no se pudo consultar
  * @param {string|null} input.expectedUrl  URL que DEBE tener registrada el webhook
- * @param {{ok: boolean, status?: number, error?: string, data?: object}|null} input.health  resultado de GET /health (incluye el cuerpo, para ver el estado de la base)
+ * @param {{ok: boolean, status?: number, error?: string, data?: object, renderRouting?: string|null}|null} input.health  resultado de GET /health (incluye el cuerpo, para ver el estado de la base, y la cabecera x-render-routing)
  * @param {object|null} input.status  payload de GET /telegram/status
  * @param {{ok: boolean, status?: number|string}|null} input.me  resultado de getMe
+ * @param {{ok: boolean, status?: number|string, error?: string, renderRouting?: string|null}|null} input.dashboard  lectura de una ruta publica del dashboard, o null si no se vigila
+ * @param {{name: string, url: string, since?: string|null}|null} input.platformIncident  incidente abierto en status.render.com, si se pudo confirmar
  * @param {boolean} input.watchdogHasSecret  si quien llama tiene TELEGRAM_WEBHOOK_SECRET
  * @param {number} input.now  epoch ms (inyectable para pruebas)
  * @returns {{ok: boolean, problems: Array, heal: {url: string}|null}}
  */
-function evaluate({ webhookInfo = null, expectedUrl = null, health = null, status = null, me = null, watchdogHasSecret = true, now = Date.now() } = {}) {
+function evaluate({ webhookInfo = null, expectedUrl = null, health = null, status = null, me = null, dashboard = null, platformIncident = null, watchdogHasSecret = true, now = Date.now() } = {}) {
   const problems = []
   let heal = null
+
+  // 0. Es Render o somos nosotros? Se decide ANTES que nada porque cambia la
+  //    lectura de todo lo demas: con la plataforma caida, el error de entrega de
+  //    Telegram y el /health que no responde son CONSECUENCIAS, no pistas.
+  //    Mandarlas igual haria que el aviso contradiga su propio titulo y que Rene
+  //    se vaya a buscar un deploy fallido que no existe.
+  const servicioNoDespierta = noPudoDespertar(health)
+  const dashboardNoDespierta = noPudoDespertar(dashboard)
+  const plataformaCaida = servicioNoDespierta || dashboardNoDespierta
+
+  if (plataformaCaida) {
+    const afectados = []
+    if (servicioNoDespierta) afectados.push('el bot')
+    if (dashboardNoDespierta) afectados.push('el dashboard')
+    // Un solo aviso aunque sean los dos: es una sola causa.
+    problems.push(problem(
+      'PLATFORM_OUTAGE',
+      'ERROR',
+      `Render no logra despertar ${afectados.join(' y ')} (plan gratuito). NO ES EL CODIGO: el 503 lo contesta Render y la peticion ni siquiera llega a la app`
+        + (platformIncident ? `. Incidente abierto en Render: ${platformIncident.name}` : ''),
+      platformIncident
+        ? `Confirmado en ${platformIncident.url}. No hay nada que arreglar en el repo: vuelve solo cuando Render lo resuelva.`
+        : `Revisa ${STATUS_PAGE_URL}. Si varios servicios gratuitos contestan lo mismo, es de plataforma y no hay nada que arreglar en el repo. La salida de fondo es un plan de pago, que no duerme el servicio.`,
+    ))
+  }
 
   // 1. Token. Solo 401/404 los contesta Telegram; cualquier otro fallo es de
   //    red del que corre el chequeo y no acusa al token.
@@ -109,7 +153,14 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
       // (configuracion), una cola atorada o el servicio caido siguen alertando.
       const transitorio = /50[0234]|Gateway|timeout|timed out/i.test(lastError)
       const yaSeRecupero = transitorio && pendientes === 0 && health != null && health.ok === true
-      if (reciente && !yaSeRecupero) {
+      // Con la plataforma caida este error ya quedo explicado arriba, y su
+      // pista ("deploy fallido, crash loop") mandaria a buscar donde no es.
+      // La cola de mensajes SI se sigue reportando: dice cuantos esperan.
+      // Se ata a `servicioNoDespierta`, no a `plataformaCaida`: este error habla
+      // del BOT. Si el que Render no despierta es solo el dashboard, un 502 de
+      // entrega del bot sigue siendo una pista legitima y se reporta.
+      const esConsecuenciaDeLaPlataforma = servicioNoDespierta && transitorio
+      if (reciente && !yaSeRecupero && !esConsecuenciaDeLaPlataforma) {
         problems.push(problem(
           'WEBHOOK_DELIVERY_ERROR',
           'ERROR',
@@ -130,8 +181,10 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
     }
   }
 
-  // 3. El servicio responde.
-  if (health && !health.ok) {
+  // 3. El servicio responde. Si Render no pudo despertarlo, ya se dijo arriba
+  //    con el nombre correcto del culpable; repetirlo como SERVICE_DOWN seria
+  //    acusar al deploy.
+  if (health && !health.ok && !servicioNoDespierta) {
     problems.push(problem(
       'SERVICE_DOWN',
       'ERROR',
@@ -167,6 +220,19 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
       'ERROR',
       `DeepSeek no responde: ${health.data.ai.error || 'sin detalle'}`,
       'Revisa DEEPSEEK_API_KEY y DEEPSEEK_MODEL en el Environment del servicio, y el saldo de la cuenta de DeepSeek. Los gastos se siguen registrando; las preguntas a Milo fallan.',
+    ))
+  }
+
+  // 3d. El dashboard. El watchdog nacio vigilando solo el bot, pero las dos
+  //     veces que Rene vio el sistema caido el 2026-12-18 lo que se le cayo fue
+  //     el dashboard: es lo que abre. Se vigila solo si hay una URL configurada,
+  //     asi que sin el secret el watchdog se comporta igual que antes.
+  if (dashboard && !dashboard.ok && !dashboardNoDespierta) {
+    problems.push(problem(
+      'DASHBOARD_DOWN',
+      'ERROR',
+      `El dashboard no responde (${dashboard.status || dashboard.error || 'sin respuesta'})`,
+      'Los gastos por Telegram se siguen registrando (el bot escribe directo en Postgres), pero el boton Confirmar de Milo falla y la web no abre. Revisa Render: Events y Logs de gastos-dashboard.',
     ))
   }
 
@@ -226,7 +292,14 @@ function hasErrors(problems) {
 // Mensaje corto para mandar al chat de Telegram. Sin Markdown a proposito: el
 // texto trae URLs y mensajes de error de terceros que rompen el parser.
 function formatAlert({ problems, healed = null, serviceName = 'el bot' }) {
-  const lines = [`Milo no esta respondiendo (${serviceName})`, '']
+  // El titulo importa tanto como el detalle. "Milo no esta respondiendo" ante una
+  // caida de Render manda a Rene a revisar su propio codigo; lo primero que
+  // necesita saber es que no es suyo.
+  const esPlataforma = problems.some(p => p.code === 'PLATFORM_OUTAGE')
+  const titulo = esPlataforma
+    ? 'Caida de Render, no de tu sistema'
+    : `Milo no esta respondiendo (${serviceName})`
+  const lines = [titulo, '']
 
   for (const p of problems) {
     lines.push(`- ${p.message}`)
@@ -240,4 +313,4 @@ function formatAlert({ problems, healed = null, serviceName = 'el bot' }) {
   return lines.join('\n')
 }
 
-module.exports = { evaluate, hasErrors, formatAlert, describeDeliveryError, ERROR_WINDOW_MS, PENDING_THRESHOLD }
+module.exports = { evaluate, hasErrors, formatAlert, describeDeliveryError, noPudoDespertar, ERROR_WINDOW_MS, PENDING_THRESHOLD, HIBERNATE_HEADER, STATUS_PAGE_URL }

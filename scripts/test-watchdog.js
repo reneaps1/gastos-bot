@@ -236,6 +236,145 @@ check('DeepSeek sano = sin problemas', s2.problems.length === 0, JSON.stringify(
 const s3 = evaluate({ ...SANO, health: { ok: false, status: 502, data: { ai: { ok: false } } } })
 check('servicio caido: avisa SERVICE_DOWN, no AI_PROVIDER_DOWN', !codigos(s3).includes('AI_PROVIDER_DOWN'), JSON.stringify(codigos(s3)))
 
+console.log('\n=== T: Render no despierta el servicio != mi codigo esta roto (2026-12-18) ===')
+// Los tres servicios contestaron 503 con `x-render-routing: hibernate-wake-error`
+// durante horas. Ese 503 lo da el borde de Render y NUNCA llega a la app, asi que
+// no hay un solo log del servicio que lo explique. Llamarlo SERVICE_DOWN manda a
+// Rene a buscar un deploy fallido que no existe.
+const INCIDENTE = { name: 'Free services not spinning up', url: 'https://stspg.io/abc', since: '2026-12-18T17:31:56Z' }
+const t1 = evaluate({
+  ...SANO,
+  health: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  status: null,
+  platformIncident: INCIDENTE,
+})
+check('detecta PLATFORM_OUTAGE', codigos(t1).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(t1)))
+check('NO lo llama SERVICE_DOWN', !codigos(t1).includes('SERVICE_DOWN'), JSON.stringify(codigos(t1)))
+check('es ERROR (avisa al chat)', hasErrors(t1.problems) === true, JSON.stringify(t1.problems))
+const msgT1 = t1.problems.find(x => x.code === 'PLATFORM_OUTAGE')?.message || ''
+check('dice con todas sus letras que no es el codigo', /NO ES EL CODIGO/.test(msgT1), msgT1)
+check('nombra el incidente de Render', msgT1.includes('Free services not spinning up'), msgT1)
+check('la pista lleva al incidente', (t1.problems.find(x => x.code === 'PLATFORM_OUTAGE')?.hint || '').includes('https://stspg.io/abc'))
+check('NO propone reparar nada', t1.heal === null, JSON.stringify(t1.heal))
+
+// Sin confirmacion del status page el aviso sale igual: la cabecera ya es
+// evidencia suficiente. Lo que no puede pasar es que el watchdog se calle porque
+// status.render.com no contesto.
+const t2 = evaluate({
+  ...SANO,
+  health: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  status: null,
+  platformIncident: null,
+})
+check('sin status page, sigue avisando', codigos(t2).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(t2)))
+const hintT2 = t2.problems.find(x => x.code === 'PLATFORM_OUTAGE')?.hint || ''
+check('manda a revisar el status page', hintT2.includes('status.render.com'), hintT2)
+check('y menciona el plan de pago como salida de fondo', /plan de pago/.test(hintT2), hintT2)
+
+// La contraparte, que es la que protege de romper el diagnostico de siempre: un
+// 503 SIN esa cabecera sigue siendo nuestro problema.
+const t3 = evaluate({ ...SANO, health: { ok: false, status: 503 }, status: null })
+check('un 503 sin la cabecera sigue siendo SERVICE_DOWN', codigos(t3).includes('SERVICE_DOWN'), JSON.stringify(codigos(t3)))
+check('y no se disfraza de caida de Render', !codigos(t3).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(t3)))
+const t4 = evaluate({ ...SANO, health: { ok: false, status: 'timeout', renderRouting: null }, status: null })
+check('un timeout tampoco es caida de plataforma', !codigos(t4).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(t4)))
+
+console.log('\n=== U: con la plataforma caida, el aviso no se contradice a si mismo ===')
+// El error de entrega de Telegram es CONSECUENCIA de que Render no despierte el
+// servicio, y su pista ("deploy fallido, crash loop") apunta al lugar equivocado.
+// La cola de mensajes si se reporta: dice cuantos estan esperando.
+const u1 = evaluate({
+  ...SANO,
+  health: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  status: null,
+  platformIncident: INCIDENTE,
+  webhookInfo: {
+    url: URL_OK,
+    pending_update_count: 12,
+    last_error_message: 'Wrong response from the webhook: 503 Service Unavailable',
+    last_error_date: haceMinutos(4),
+  },
+})
+check('no repite el error de entrega', !codigos(u1).includes('WEBHOOK_DELIVERY_ERROR'), JSON.stringify(codigos(u1)))
+check('pero SI reporta la cola', codigos(u1).includes('WEBHOOK_PENDING_BACKLOG'), JSON.stringify(codigos(u1)))
+
+// Un 403 es configuracion nuestra, no consecuencia de Render: ese no se calla
+// nunca, o una caida de plataforma taparia un secreto desfasado.
+const u2 = evaluate({
+  ...SANO,
+  health: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  status: null,
+  platformIncident: INCIDENTE,
+  webhookInfo: {
+    url: URL_OK,
+    pending_update_count: 0,
+    last_error_message: 'Wrong response from the webhook: 403 Forbidden',
+    last_error_date: haceMinutos(4),
+  },
+})
+check('un 403 sigue reportandose durante la caida', codigos(u2).includes('WEBHOOK_DELIVERY_ERROR'), JSON.stringify(codigos(u2)))
+
+// Y el recorte del recorte: si el que Render no despierta es SOLO el dashboard,
+// un error de entrega del bot sigue siendo una pista legitima. Callarlo porque
+// "hay una caida de plataforma" taparia una caida real del bot.
+const u3 = evaluate({
+  ...SANO,
+  dashboard: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  platformIncident: INCIDENTE,
+  health: { ok: false, status: 502 },
+  status: null,
+  webhookInfo: {
+    url: URL_OK,
+    pending_update_count: 9,
+    last_error_message: 'Wrong response from the webhook: 502 Bad Gateway',
+    last_error_date: haceMinutos(3),
+  },
+})
+check('dashboard caido por Render NO calla el error del bot', codigos(u3).includes('WEBHOOK_DELIVERY_ERROR'), JSON.stringify(codigos(u3)))
+check('y el bot si se reporta como SERVICE_DOWN', codigos(u3).includes('SERVICE_DOWN'), JSON.stringify(codigos(u3)))
+
+console.log('\n=== V: el dashboard tambien se vigila ===')
+// El watchdog nacio mirando solo al bot. Las dos veces que Rene vio "el sistema
+// caido" el 2026-12-18, lo que se le cayo fue el dashboard.
+const v1 = evaluate({ ...SANO, dashboard: { ok: false, status: 502 } })
+check('detecta DASHBOARD_DOWN', codigos(v1).includes('DASHBOARD_DOWN'), JSON.stringify(codigos(v1)))
+check('es ERROR', hasErrors(v1.problems) === true, JSON.stringify(v1.problems))
+check('con el bot sano, es el UNICO aviso', codigos(v1).length === 1, JSON.stringify(codigos(v1)))
+check('la pista aclara que los gastos si se registran', /se siguen registrando/.test(v1.problems[0].hint || ''), v1.problems[0].hint)
+
+const v2 = evaluate({ ...SANO, dashboard: { ok: true, status: 200 } })
+check('dashboard sano = sin problemas', v2.problems.length === 0, JSON.stringify(codigos(v2)))
+
+// Sin el secret configurado llega en null y el watchdog se comporta como antes.
+const v3 = evaluate({ ...SANO, dashboard: null })
+check('sin dashboard configurado, nada cambia', v3.ok === true, JSON.stringify(codigos(v3)))
+
+const v4 = evaluate({ ...SANO, dashboard: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' }, platformIncident: INCIDENTE })
+check('dashboard que Render no despierta = PLATFORM_OUTAGE', codigos(v4).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(v4)))
+check('y no se acusa al dashboard', !codigos(v4).includes('DASHBOARD_DOWN'), JSON.stringify(codigos(v4)))
+check('nombra al dashboard en el mensaje', /dashboard/.test(v4.problems.find(x => x.code === 'PLATFORM_OUTAGE')?.message || ''))
+
+// Los dos caidos por la misma causa son UN solo aviso: es una sola causa.
+const v5 = evaluate({
+  ...SANO,
+  health: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  status: null,
+  dashboard: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' },
+  platformIncident: INCIDENTE,
+})
+const plataformaV5 = v5.problems.filter(x => x.code === 'PLATFORM_OUTAGE')
+check('un solo PLATFORM_OUTAGE aunque sean los dos', plataformaV5.length === 1, JSON.stringify(codigos(v5)))
+check('el mensaje nombra a los dos', /bot y el dashboard/.test(plataformaV5[0].message), plataformaV5[0].message)
+
+console.log('\n=== W: el titulo de la alerta no acusa al sistema de Rene ===')
+// "Milo no esta respondiendo" ante una caida de Render lo manda a revisar su
+// propio codigo. Lo primero que tiene que leer es que no es suyo.
+const alertaPlataforma = formatAlert({ problems: t1.problems, healed: null, serviceName: 'milo-telegram-bot' })
+check('el titulo dice que es de Render', /Caida de Render, no de tu sistema/.test(alertaPlataforma), alertaPlataforma)
+check('sin markdown que Telegram pueda romper', !/[*_`[\]]/.test(alertaPlataforma), alertaPlataforma)
+const alertaNormal = formatAlert({ problems: v1.problems, healed: null, serviceName: 'milo-telegram-bot' })
+check('una caida normal conserva el titulo de siempre', /Milo no esta respondiendo/.test(alertaNormal), alertaNormal)
+
 console.log('\n=== L: el mensaje de alerta es legible y accionable ===')
 const alerta = formatAlert({ problems: d.problems, healed: null, serviceName: 'milo-telegram-bot' })
 check('nombra el servicio', alerta.includes('milo-telegram-bot'), alerta)

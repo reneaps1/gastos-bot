@@ -22,7 +22,7 @@
 
 require('dotenv').config()
 const axios = require('axios')
-const { describeDeliveryError } = require('../src/telegramHealth')
+const { describeDeliveryError, noPudoDespertar, STATUS_PAGE_URL } = require('../src/telegramHealth')
 
 const args = process.argv.slice(2)
 function flag(name) {
@@ -231,12 +231,25 @@ async function main() {
           note('ERROR', 'El servicio reporta allowedChatIdCount=0: la lista blanca esta vacia en produccion.', 'Configura TELEGRAM_ALLOWED_CHAT_IDS en el Environment de gastos-bot.')
         }
       } catch (error) {
-        console.log(`${path}: FALLO ${error.response?.status || error.message}`)
-        note(
-          'ERROR',
-          `El servicio no responde en ${path} (${error.response?.status || error.message}).`,
-          'Si tarda mas de 60s es arranque en frio del plan free; si nunca responde, el servicio esta caido o suspendido en Render.',
-        )
+        const routing = error.response?.headers?.['x-render-routing'] || null
+        console.log(`${path}: FALLO ${error.response?.status || error.message}${routing ? ` (x-render-routing: ${routing})` : ''}`)
+        // El diagnostico manual y el automatico NO pueden contradecirse: si el
+        // watchdog dice "es Render" y esto dice "tu servicio esta caido", el
+        // diagnostico deja de servir justo cuando mas importa. La regla vive en
+        // src/telegramHealth.js y aqui se reusa.
+        if (noPudoDespertar({ ok: false, renderRouting: routing })) {
+          note(
+            'ERROR',
+            `Render no logro despertar el servicio (${path} contesto ${error.response?.status} con x-render-routing: ${routing}).`,
+            `NO es el codigo: ese 503 lo contesta el borde de Render y la peticion ni llega a la app, asi que no deja logs. Revisa ${STATUS_PAGE_URL}; si varios servicios gratuitos contestan lo mismo, es de plataforma.`,
+          )
+        } else {
+          note(
+            'ERROR',
+            `El servicio no responde en ${path} (${error.response?.status || error.message}).`,
+            'Si tarda mas de 60s es arranque en frio del plan free; si nunca responde, el servicio esta caido o suspendido en Render.',
+          )
+        }
       }
     }
   }
