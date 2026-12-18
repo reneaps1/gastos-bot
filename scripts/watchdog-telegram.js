@@ -6,10 +6,25 @@
 // (`Missing script: "start:telegram"`), Telegram acumulaba updates sin entregar,
 // y no habia una sola señal fuera del dashboard de Render.
 //
+// Vigila tambien el DASHBOARD (si DASHBOARD_SERVICE_URL esta configurada): el
+// 2026-12-18 lo que se cayo dos veces fue el dashboard, que es lo que Rene abre,
+// y el watchdog ni lo miraba.
+//
+// Y distingue "se cayo Render" de "se cayo mi codigo". Ese dia los tres
+// servicios contestaron `x-render-routing: hibernate-wake-error` durante horas
+// mientras el watchdog daba verde, porque su propio ping alcanzaba a despertar
+// el servicio justo en ese minuto. Un aviso que acusa al deploy equivocado es
+// casi tan malo como no avisar.
+//
 // Corre en GitHub Actions cada 30 min (.github/workflows/telegram-watchdog.yml).
 // SIN DEPENDENCIAS: usa `fetch` nativo (Node 18+) para que el workflow no tenga
 // que hacer `npm install`. La logica de "que cuenta como roto" vive en
 // src/telegramHealth.js, compartida con scripts/diagnose-telegram.js.
+//
+// NOTA sobre el ruido: mientras dure un incidente de Render el aviso se repite
+// cada media hora. Es a proposito y no se debe "arreglar" callandolo por tiempo:
+// GitHub atrasa los crons de este repo HORAS (ver AGENTS.md), asi que cualquier
+// ventana de silencio puede tragarse el unico aviso que iba a salir.
 //
 // Uso local (con las variables en .env o exportadas):
 //   node scripts/watchdog-telegram.js
@@ -18,7 +33,7 @@
 // Salida: 0 si todo bien o si lo pudo reparar solo; 1 si queda algo roto (asi
 // GitHub tambien manda su correo de "workflow failed" como segunda red).
 
-const { evaluate, hasErrors, formatAlert } = require('../src/telegramHealth')
+const { evaluate, hasErrors, formatAlert, noPudoDespertar, STATUS_PAGE_URL } = require('../src/telegramHealth')
 
 const DRY_RUN = process.argv.includes('--dry-run')
 
@@ -28,12 +43,31 @@ const ALERT_CHAT_ID = process.env.TELEGRAM_ALERT_CHAT_ID
 const EXPECTED_URL = process.env.TELEGRAM_EXPECTED_WEBHOOK_URL || null
 const SERVICE_URL = (process.env.TELEGRAM_SERVICE_URL || '').replace(/\/$/, '') || null
 const SERVICE_NAME = process.env.TELEGRAM_SERVICE_NAME || 'milo-telegram-bot'
+// El dashboard es lo que Rene abre, y es lo que se le cayo las dos veces del
+// 2026-12-18. Se vigila solo si esta configurado: sin esta variable el watchdog
+// hace exactamente lo de siempre.
+const DASHBOARD_URL = (process.env.DASHBOARD_SERVICE_URL || '').replace(/\/$/, '') || null
 
 // El plan free de Render tarda hasta ~50s en despertar un servicio dormido (lo
 // dice el propio aviso del dashboard). Con menos timeout confundiriamos
 // "dormido" con "caido" y alertariamos en falso cada media hora.
 const SERVICE_TIMEOUT_MS = 90000
 const TELEGRAM_TIMEOUT_MS = 15000
+
+// El dashboard tarda mas que el bot en despertar: su `npm start` corre
+// `prisma generate` y tres pasos de migracion antes de levantar Next.
+const DASHBOARD_TIMEOUT_MS = 120000
+
+// El status page de Render no es parte del diagnostico: es la confirmacion. Si
+// tarda, el watchdog avisa igual sin el enlace, nunca se queda esperandolo.
+const STATUS_TIMEOUT_MS = 10000
+
+// Un 503 de "no pude despertar" vuelve en menos de un segundo, asi que un solo
+// intento no distingue un tropiezo de una caida sostenida. Se reintenta una vez
+// antes de acusar a nadie: en el plan gratuito, dormirse es lo normal.
+const REINTENTO_MS = 20000
+
+const dormir = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function log(...args) {
   console.log(...args)
@@ -54,9 +88,17 @@ async function httpJson(url, { method = 'GET', body = null, timeout = TELEGRAM_T
     } catch {
       data = null
     }
-    return { ok: response.ok, status: response.status, data }
+    return {
+      ok: response.ok,
+      status: response.status,
+      data,
+      // La unica evidencia de que el 503 lo contesto el borde de Render y no la
+      // app. Sin ella no hay forma de distinguirlo de un deploy roto: la
+      // peticion nunca llega al servicio, asi que no deja un solo log.
+      renderRouting: response.headers.get('x-render-routing'),
+    }
   } catch (error) {
-    return { ok: false, status: error.name === 'AbortError' ? 'timeout' : 'network', error: error.message }
+    return { ok: false, status: error.name === 'AbortError' ? 'timeout' : 'network', error: error.message, renderRouting: null }
   } finally {
     clearTimeout(timer)
   }
@@ -68,6 +110,44 @@ async function telegram(method, body = null) {
     body,
   })
   return { ok: result.ok, status: result.status, result: result.data?.result, error: result.error }
+}
+
+// Una lectura de un servicio, con UN reintento. En el plan gratuito dormirse es
+// lo normal, asi que un fallo aislado no es una caida: puede ser el arranque en
+// frio en curso (timeout mientras levanta) o un tropiezo al despertar. Lo que si
+// es una caida es que falle dos veces seguidas.
+async function probe(label, url, timeout) {
+  let intento = await httpJson(url, { timeout })
+  log(`GET ${label} -> ${intento.status}${intento.renderRouting ? ` (${intento.renderRouting})` : ''}`)
+
+  if (!intento.ok) {
+    log(`  no contesto; reintento unico en ${REINTENTO_MS / 1000}s`)
+    await dormir(REINTENTO_MS)
+    intento = await httpJson(url, { timeout })
+    log(`GET ${label} (2o intento) -> ${intento.status}${intento.renderRouting ? ` (${intento.renderRouting})` : ''}`)
+  }
+
+  return intento
+}
+
+// Confirmacion, no diagnostico: solo se llama cuando ya vimos la firma de Render
+// y sirve para poder decirle a Rene "hay un incidente abierto" en vez de "creo
+// que es de Render". Si falla, el aviso sale igual sin el enlace.
+async function incidenteDeRender() {
+  const r = await httpJson(`${STATUS_PAGE_URL}/api/v2/incidents/unresolved.json`, { timeout: STATUS_TIMEOUT_MS })
+  if (!r.ok || !r.data || !Array.isArray(r.data.incidents) || r.data.incidents.length === 0) return null
+
+  const incidentes = r.data.incidents
+  // Preferimos el que menciona el plan gratuito; si no, el mas reciente sirve
+  // igual como pista.
+  const delPlanGratuito = incidentes.find(i =>
+    (i.components || []).some(c => /free/i.test(c.name || '') && c.status !== 'operational'))
+  const elegido = delPlanGratuito || incidentes[0]
+  return {
+    name: String(elegido.name || 'incidente sin titulo'),
+    url: String(elegido.shortlink || STATUS_PAGE_URL),
+    since: elegido.created_at || null,
+  }
 }
 
 // La alerta va en texto plano: trae URLs y mensajes de error de terceros que
@@ -104,7 +184,7 @@ async function main() {
   let health = null
   let status = null
   if (SERVICE_URL) {
-    const healthResponse = await httpJson(`${SERVICE_URL}/health`, { timeout: SERVICE_TIMEOUT_MS })
+    const healthResponse = await probe('/health', `${SERVICE_URL}/health`, SERVICE_TIMEOUT_MS)
     // El cuerpo se pasa completo: /health reporta el estado de la base de
     // datos. Sin el, el watchdog solo ve "el servicio responde" y no puede
     // distinguir un bot sano de un bot que no puede guardar nada.
@@ -113,8 +193,8 @@ async function main() {
       status: healthResponse.status,
       error: healthResponse.error,
       data: healthResponse.data,
+      renderRouting: healthResponse.renderRouting,
     }
-    log(`GET /health -> ${healthResponse.status}`)
 
     if (healthResponse.ok) {
       const statusResponse = await httpJson(`${SERVICE_URL}/telegram/status`, { timeout: SERVICE_TIMEOUT_MS })
@@ -123,12 +203,34 @@ async function main() {
     }
   }
 
+  // El dashboard se mide con una ruta publica que no toca la base (/login): aqui
+  // solo interesa si el servicio contesta, no si Postgres esta sano.
+  let dashboard = null
+  if (DASHBOARD_URL) {
+    const r = await probe('dashboard /login', `${DASHBOARD_URL}/login`, DASHBOARD_TIMEOUT_MS)
+    dashboard = { ok: r.ok, status: r.status, error: r.error, renderRouting: r.renderRouting }
+  } else {
+    log('Sin DASHBOARD_SERVICE_URL: no se vigila el dashboard.')
+  }
+
+  // Solo se consulta el status page si ya vimos la firma de Render. En el camino
+  // feliz el watchdog no sale a ningun lado extra.
+  let platformIncident = null
+  if (noPudoDespertar(health) || noPudoDespertar(dashboard)) {
+    platformIncident = await incidenteDeRender()
+    log(platformIncident
+      ? `Incidente abierto en Render: ${platformIncident.name} (${platformIncident.url})`
+      : 'Render no reporta ningun incidente abierto (o su status page no contesto).')
+  }
+
   const verdict = evaluate({
     webhookInfo: webhook.ok ? webhook.result : null,
     expectedUrl: EXPECTED_URL,
     health,
     status,
     me,
+    dashboard,
+    platformIncident,
     // Si el servicio exige secreto y aqui no lo tenemos, evaluate() anula la
     // reparacion: un setWebhook sin secret_token lo borraria y dejaria al bot
     // contestando 403 a todo.

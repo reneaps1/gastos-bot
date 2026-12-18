@@ -193,10 +193,19 @@ Los issues #28, #29, #32 y #34 ya estan completados en Windows. Los 3 issues res
 
 | Servicio | Plataforma | Estado | URL |
 |----------|------------|--------|-----|
-| gastos-bot | Render Web Service (Node) | Live | gastos-bot-csca.onrender.com |
-| milo-telegram-bot | Render Web Service (Node) | Live | milo-telegram-bot.onrender.com |
-| gastos-dashboard | Render Web Service (Node) | Live | gastos-dashboard-tfxp.onrender.com |
-| gastos-db | Render PostgreSQL (Free) | Live | interno: dpg-d8nburernols73dj06j0-a |
+| gastos-bot | Render Web Service (Node), plan **free** | Live | gastos-bot-csca.onrender.com |
+| milo-telegram-bot | Render Web Service (Node), plan **free** | Live | milo-telegram-bot.onrender.com |
+| gastos-dashboard | Render Web Service (Node), plan **free** | Live | gastos-dashboard-tfxp.onrender.com |
+| gastos-db | Render PostgreSQL, plan **`basic_256mb` (de pago)** | Live | interno: dpg-d8nburernols73dj06j0-a |
+
+> **La base NO esta en el plan gratuito**, aunque hasta el 2026-12-18 esta tabla
+> dijera "(Free)". Importa saberlo con precision: Render **borra** las bases
+> gratuitas 30 dias despues de creadas (14 dias de gracia para pasarlas a un plan
+> de pago, y luego se van con sus datos), y solo deja UNA activa por workspace.
+> Con la linea anterior, cualquiera que leyera esto concluiria que los datos de
+> Rene estan en cuenta regresiva. No lo estan: `gastos-db` se creo el 2026-06-14
+> y esta en `basic_256mb`. Lo que si esta en el plan gratuito son los **tres web
+> services**, con todo lo que eso implica (ver abajo).
 
 > `gastos-bot` vive en **`gastos-bot-csca.onrender.com`**, con sufijo. `gastos-bot.onrender.com` a secas **no es nuestro**: responde un 404 de Flask/Werkzeug (Express contesta `Cannot GET /ruta`). Los subdominios de `onrender.com` son globales y unicos, asi que el nombre limpio lo tenia alguien mas y Render nos asigno otro. Si alguna vez dudas de la URL de un servicio, sale en su log de arranque (`Available at your primary URL ...`) o de `getWebhookInfo`, que refleja lo que el bot registro desde `RENDER_EXTERNAL_URL`.
 
@@ -268,6 +277,8 @@ Que hace:
 
 Secrets que necesita (Settings -> Secrets and variables -> Actions): `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALERT_CHAT_ID`, `TELEGRAM_EXPECTED_WEBHOOK_URL`, `TELEGRAM_SERVICE_URL`.
 
+Y uno **opcional**, `DASHBOARD_SERVICE_URL` (`https://gastos-dashboard-tfxp.onrender.com`): con el, el watchdog vigila tambien el dashboard, que es lo que Rene abre. Sin el no lo mira y se comporta exactamente como antes. Ver "Segunda caida el mismo dia" mas abajo.
+
 Probarlo a mano: pestaña Actions -> Telegram watchdog -> Run workflow. En local, `node scripts/watchdog-telegram.js --dry-run` no re-registra ni avisa.
 
 La logica de "que cuenta como roto" vive en `src/telegramHealth.js` (sin dependencias, funciones puras) y la comparten el watchdog y `scripts/diagnose-telegram.js`, para que el diagnostico automatico y el manual no puedan contradecirse. Sus pruebas estan en `scripts/test-watchdog.js` y corren con `npm test`.
@@ -301,6 +312,63 @@ La prueba de que es de plataforma y no nuestra: el mismo `curl` contra
 `gastos-bot-csca`, `milo-telegram-bot` y cualquier otro servicio free del workspace
 contesta lo mismo. Un 503 que si llega a la app aparece en los logs de peticion;
 este no aparece, porque lo contesta el borde de Render.
+
+#### Segunda caida el mismo dia: el watchdog la tapo (2026-12-18)
+
+Horas despues Rene se encontro el sistema caido otra vez y pregunto por que pasa
+esto. Misma causa: a las 20:25 UTC los **tres** servicios seguian contestando
+`hibernate-wake-error` y el incidente de Render llevaba tres horas abierto sin
+nota nueva.
+
+Lo que se aprendio no fue de Render sino del watchdog: **corrio a las 19:27 UTC,
+en plena caida, y dio verde**. Su log dice `GET /health -> 200`. No mintio: su
+propio ping alcanzo a despertar el servicio justo en ese minuto. Quince minutos
+despues se volvio a dormir y ya no desperto.
+
+> Un vigilante que despierta lo que vigila mide su propio ping, no el servicio.
+> En el plan free cada peticion es un intento de despertar, asi que una sola
+> lectura no distingue "esta sano" de "lo acabo de resucitar por medio minuto".
+
+Por eso ahora:
+
+| Cambio | Por que |
+|---|---|
+| Cada lectura se **reintenta una vez** (20 s despues) antes de acusar a nadie | Un fallo aislado en el plan free es lo normal; dos seguidos es una caida |
+| `hibernate-wake-error` produce `PLATFORM_OUTAGE`, no `SERVICE_DOWN` | La pista de `SERVICE_DOWN` ("deploy fallido, crash loop") manda a buscar donde no es. El titulo del aviso pasa a ser **"Caida de Render, no de tu sistema"** |
+| Con la plataforma caida, el error de entrega de Telegram **no se repite** (la cola de mensajes si) | Es consecuencia, no pista. Un 403 si se sigue reportando siempre: eso es configuracion nuestra |
+| El watchdog vigila tambien el **dashboard** (`DASHBOARD_SERVICE_URL`) | Es lo que Rene abre, y es lo que se cayo las dos veces. El watchdog ni lo miraba. Sin ese secret se comporta igual que antes |
+| `status.render.com` se consulta **solo** cuando ya se vio la cabecera | Es confirmacion, no diagnostico. Si no contesta, el aviso sale igual sin el enlace |
+| `scripts/diagnose-telegram.js` aplica la misma regla | El diagnostico manual y el automatico no pueden contradecirse justo cuando mas importa |
+
+Probarlo contra la caida viva, sin escribir en el chat ni tocar el webhook:
+
+```bash
+TELEGRAM_SERVICE_URL=https://milo-telegram-bot.onrender.com \
+DASHBOARD_SERVICE_URL=https://gastos-dashboard-tfxp.onrender.com \
+node scripts/watchdog-telegram.js --dry-run
+```
+
+**Lo que NO se hizo, a proposito:**
+
+- **Callar el aviso repetido.** Mientras dure el incidente, el aviso sale cada
+  media hora. Es tentador silenciarlo tras el primero, y seria un error: GitHub
+  atrasa los crons de este repo **horas** (ver la seccion siguiente), asi que
+  cualquier ventana de silencio por tiempo puede tragarse el unico aviso que iba
+  a salir. Repetir de mas es barato; no avisar es el fallo que este subsistema
+  existe para evitar.
+- **Un ping para que no se duerman.** Render regala **750 horas de servicio al
+  mes por workspace**, compartidas entre *todos* los servicios gratuitos, y un
+  solo servicio despierto 24/7 consume ~730. Al agotarlas Render **suspende
+  todos** los servicios gratuitos hasta el mes siguiente: el remedio seria peor
+  que la enfermedad. Y ese dia no habria servido de nada, porque el problema no
+  era que estuvieran dormidos sino que Render no los podia despertar.
+
+La causa de fondo sigue en pie y no se arregla desde el repo: los tres web
+services estan en el plan gratuito, que los duerme a los 15 minutos sin trafico.
+El plan de computo mas barato de Render (7 USD al mes por servicio, 512 MB) no
+duerme nunca, y con el desaparecen de un golpe el 503, la pantalla de Cloudflare,
+el minuto de arranque en frio y el 429 que el dashboard dormido le contesta al
+bot. Es decision de Rene y se cambia en su dashboard de Render.
 
 ### Resumen diario: GitHub atrasa los crons horas
 
