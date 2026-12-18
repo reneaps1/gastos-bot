@@ -673,6 +673,43 @@ Pendiente conocido, la misma falla en el otro sentido: el chat de Milo en el das
 
 Hasta este cambio la tabla `audit_log` existia y **nadie la escribia**. Ahora `POST`, `PUT` y `DELETE` de `/api/transacciones` dejan una fila por campo cambiado (`dashboard/src/lib/audit-log.ts`), en la misma transaccion de base que el cambio: `source = 'dashboard'` desde la web y `'telegram-agente'` desde el bot. Un DELETE guarda todos los campos con `valorNuevo = null`, asi que un movimiento borrado se puede reconstruir.
 
+### El rojo es para gastos excedidos, no para "ya se cerro" (2026-12-18)
+
+El detalle de la linea Salario de la Q41 (presupuesto $23,434, real $47,804)
+decia **"Excedido $24,370.00" en rojo**: una buena noticia pintada como
+problema. La pantalla de presupuesto estaba escrita solo para gastos y trataba
+a Ingreso y Ahorro igual.
+
+Regla: **el color no depende del signo, depende de si pasarse es bueno o malo
+para ese tipo de linea** (`excederEsBueno` y `saldoLinea` en
+`dashboard/src/lib/presupuesto-colores.ts`, usados por la Tabla, sus tarjetas
+de movil y el detalle).
+
+| Tipo | Real por encima del presupuesto | Real por debajo |
+|---|---|---|
+| Gasto | rojo, "Excedido" | verde, "Restante" |
+| Ingreso | verde, "De mas" | ambar, "Por recibir" |
+| Ahorro | verde, "De mas" | ambar, "Por guardar" |
+
+El rojo queda reservado para lo unico que pide accion. El ambar ya significa
+"pendiente" en el resto de la app. `pctColor`/`pctTextColor` (sin tipo) siguen
+para el Inicio y los totales, que solo agregan gastos.
+
+**La etiqueta va a la vista en las tarjetas de movil**, no solo en el `title`:
+el color solo no distingue "me pase en un gasto" de "entro de mas", y no le
+sirve a quien no distingue colores.
+
+**Ajustar vigente, Ajustar al real y Cancelar linea valen para cualquier tipo
+de linea.** Antes `esGastoAbierta` las escondia en Ingreso y Ahorro, asi que el
+detalle de un ingreso no tenia una sola accion; ninguna de las dos rutas
+(`PUT /api/presupuestos/[id]` y `/resolver`) filtra por tipo, el candado era
+solo de interfaz. **El traspaso si sigue siendo solo de Gasto**: mueve
+presupuesto entre lineas de gasto y valida que la donante no quede por debajo
+de lo ya gastado; el "restante" de un ingreso es dinero que todavia no llega,
+no saldo libre que se pueda prestar.
+
+Pruebas: `scripts/test-presupuesto-colores.js`.
+
 ### TELEGRAM_WEBHOOK_SECRET
 
 Sin esta variable, `POST /telegram/webhook` acepta peticiones de cualquiera. El repo es publico, asi que la ruta esta a la vista en el codigo y el hostname es el nombre del servicio.

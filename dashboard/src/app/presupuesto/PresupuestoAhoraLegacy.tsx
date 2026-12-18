@@ -20,7 +20,7 @@ import { ColumnsMenu } from '@/components/ui/ColumnsMenu'
 import { useColumnVisibility } from '@/lib/use-column-visibility'
 import { useSearchShortcut } from '@/lib/use-search-shortcut'
 import { calcularFaltaPorPagar, calcularCuadre, calcularLibreDeQuincena } from '@/lib/presupuesto-totales'
-import { pctColor, pctTextColor } from '@/lib/presupuesto-colores'
+import { pctColor, pctTextColor, pctTextColorTipo, saldoLinea } from '@/lib/presupuesto-colores'
 import { ResumenKpis } from '@/components/resumen/ResumenKpis'
 import { CuadraTuDinero } from '@/components/resumen/CuadraTuDinero'
 import { quincenasPendientesDeCierre, cuentaParaAgregados } from '@/lib/cierre-quincena'
@@ -2394,7 +2394,7 @@ function PresupuestoTabla({
                       </div>
                       <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">{p.categoria.nombre} · {p.quincena.codigo}</p>
                     </div>
-                    <span className={`shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full ${pctTextColor(p.pct)}`}>{p.pct.toFixed(0)}%</span>
+                    <span className={`shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full ${pctTextColorTipo(p.pct, p.categoria.tipo)}`}>{p.pct.toFixed(0)}%</span>
                   </div>
                   <div className="mt-2 flex items-center justify-between text-sm">
                     <span className={`tabular-nums ${montoTipoColor(p.categoria.tipo)}`}>
@@ -2405,9 +2405,20 @@ function PresupuestoTabla({
                       </button>
                       {' '}de {formatMXN(p.montoEfectivo)}
                     </span>
-                    {p.excedido > 0
-                      ? <span className="text-rose-600 dark:text-rose-400 font-semibold tabular-nums">+{formatMXN(p.excedido)}</span>
-                      : <span className="text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">{formatMXN(p.montoEfectivo - p.real)}</span>}
+                    {(() => {
+                      const saldo = saldoLinea(p.excedido > 0 ? -p.excedido : p.montoEfectivo - p.real, p.categoria.tipo)
+                      const monto = p.excedido > 0 ? p.excedido : p.montoEfectivo - p.real
+                      // En el telefono la etiqueta va a la vista: el color
+                      // solo no distingue "me pase en un gasto" de "entro de
+                      // mas", y en una tabla mixta eso se presta a confusion
+                      // (ademas de no servirle a quien no distingue colores).
+                      return (
+                        <span className={`font-semibold tabular-nums ${saldo.clase}`} title={saldo.etiqueta}>
+                          <span className="font-normal text-[11px] uppercase tracking-wide opacity-80">{saldo.etiqueta}</span>{' '}
+                          {saldo.signo}{formatMXN(monto)}
+                        </span>
+                      )
+                    })()}
                   </div>
                   {p.pendiente > 0 && (
                     <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">{formatMXN(p.pendiente)} pendiente de pago</p>
@@ -2538,10 +2549,16 @@ function PresupuestoTabla({
                           <span className="block text-[10px] font-medium text-amber-600 dark:text-amber-400">{formatMXN(p.pendiente)} pend.</span>
                         )}
                       </td>
-                      <td className={`px-4 py-3 text-right font-semibold tabular-nums ${pctTextColor(p.pct)}`}>{p.pct.toFixed(0)}%</td>
-                      <td className={`px-4 py-3 text-right font-semibold tabular-nums ${p.excedido > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        {p.excedido > 0 ? `+${formatMXN(p.excedido)}` : formatMXN(p.montoEfectivo - p.real)}
-                      </td>
+                      <td className={`px-4 py-3 text-right font-semibold tabular-nums ${pctTextColorTipo(p.pct, p.categoria.tipo)}`}>{p.pct.toFixed(0)}%</td>
+                      {(() => {
+                        const saldo = saldoLinea(p.excedido > 0 ? -p.excedido : p.montoEfectivo - p.real, p.categoria.tipo)
+                        const monto = p.excedido > 0 ? p.excedido : p.montoEfectivo - p.real
+                        return (
+                          <td className={`px-4 py-3 text-right font-semibold tabular-nums ${saldo.clase}`} title={saldo.etiqueta}>
+                            {saldo.signo}{formatMXN(monto)}
+                          </td>
+                        )
+                      })()}
                       {colVisible.has('recurrente') && (
                         <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
                           {p.recurrente ? (p.frecuencia === 'MENSUAL' ? 'Mensual' : 'Quincenal') : '—'}
