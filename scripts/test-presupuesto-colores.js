@@ -18,13 +18,14 @@ function check(ok, etiqueta, detalle = '') {
 const rojo = c => /text-rose|bg-rose/.test(c)
 const verde = c => /text-emerald|bg-emerald/.test(c)
 const ambar = c => /text-amber|bg-amber/.test(c)
+const azul = c => /text-blue|bg-blue/.test(c)
 
 console.log('\n[1] excederEsBueno')
 check(C.excederEsBueno('Ingreso') === true, 'un Ingreso quiere exceder')
 check(C.excederEsBueno('Ahorro') === true, 'un Ahorro quiere exceder')
 check(C.excederEsBueno('Gasto') === false, 'un Gasto no')
 
-console.log('\n[2] Gasto: nada cambia')
+console.log('\n[2] Gasto: el rojo solo por encima de 100%')
 const gExced = C.saldoLinea(-1200, 'Gasto')
 check(gExced.etiqueta === 'Excedido' && rojo(gExced.clase) && gExced.signo === '+', 'gasto excedido: rojo y "Excedido"', JSON.stringify(gExced))
 const gSalvo = C.saldoLinea(2000, 'Gasto')
@@ -34,10 +35,29 @@ check(verde(C.pctTextColorTipo(33, 'Gasto')) && verde(C.pctColorTipo(33, 'Gasto'
 check(ambar(C.pctTextColorTipo(80, 'Gasto')), 'gasto al 80%: ambar')
 // Delegacion exacta: para Gasto las funciones nuevas no pueden desviarse de
 // las viejas, que siguen usandose en el Inicio y en los totales.
-for (const pct of [0, 50, 70, 70.1, 90, 90.1, 100, 204]) {
+for (const pct of [0, 50, 70, 70.1, 90, 90.1, 99.6, 100, 100.4, 204]) {
   check(C.pctTextColorTipo(pct, 'Gasto') === C.pctTextColor(pct) && C.pctColorTipo(pct, 'Gasto') === C.pctColor(pct),
     `gasto al ${pct}%: identico a la funcion sin tipo`)
 }
+
+console.log('\n[2b] Una linea cubierta se cerro, no es una alarma')
+const gCubierta = C.saldoLinea(0, 'Gasto')
+check(gCubierta.etiqueta === 'Cubierta' && azul(gCubierta.clase) && gCubierta.signo === '', 'gasto sin diferencia: azul y "Cubierta"', JSON.stringify(gCubierta))
+check(!rojo(C.pctTextColorTipo(100, 'Gasto')) && azul(C.pctTextColorTipo(100, 'Gasto')), 'gasto al 100%: azul, no rojo')
+check(azul(C.pctColorTipo(100, 'Gasto')), 'la barra del 100%: azul')
+// Se lee "100%" desde 99.5 (la pantalla imprime pct.toFixed(0)), asi que el
+// color tiene que cortar en el mismo punto o dos filas que dicen lo mismo se
+// verian distintas.
+check(azul(C.pctTextColorTipo(99.6, 'Gasto')), 'gasto al 99.6% (se lee "100%"): azul')
+check(ambar(C.pctTextColorTipo(99.4, 'Gasto')), 'gasto al 99.4% (se lee "99%"): ambar')
+// Y al reves: 100.4 tambien se lee "100%", pero SI se paso.
+check(rojo(C.pctTextColorTipo(100.4, 'Gasto')), 'gasto al 100.4%: rojo aunque se lea "100%"')
+// El umbral viejo (rojo desde 90%) convertia en alarma tener margen todavia.
+check(ambar(C.pctTextColorTipo(95, 'Gasto')) && !rojo(C.pctTextColorTipo(95, 'Gasto')), 'gasto al 95%: ambar, ya no rojo')
+check(ambar(C.pctTextColorTipo(90.1, 'Gasto')), 'gasto al 90.1%: ambar')
+// Medio centavo de diferencia no es una linea cubierta.
+const gCasi = C.saldoLinea(0.01, 'Gasto')
+check(gCasi.etiqueta === 'Restante' && verde(gCasi.clase), 'gasto con $0.01 de saldo: sigue "Restante" verde', JSON.stringify(gCasi))
 
 console.log('\n[3] Ingreso: recibir de mas es bueno')
 const iMas = C.saldoLinea(-24370, 'Ingreso')
@@ -64,6 +84,17 @@ for (const tipo of ['Ingreso', 'Ahorro']) {
   for (const dif of [-50000, -1, 0, 1, 50000]) {
     check(!rojo(C.saldoLinea(dif, tipo).clase), `${tipo} con diferencia ${dif}: sin rojo`)
   }
+}
+
+console.log('\n[6] La simetrica: en un Gasto el rojo solo sale pasado el 100%')
+for (const pct of [0, 25, 70, 70.1, 80, 90, 95, 99.4, 99.6, 100]) {
+  check(!rojo(C.pctTextColorTipo(pct, 'Gasto')) && !rojo(C.pctColorTipo(pct, 'Gasto')), `gasto al ${pct}%: sin rojo`)
+}
+for (const pct of [100.1, 101, 124, 204]) {
+  check(rojo(C.pctTextColorTipo(pct, 'Gasto')) && rojo(C.pctColorTipo(pct, 'Gasto')), `gasto al ${pct}%: rojo`)
+}
+for (const dif of [0, 0.01, 1, 50000]) {
+  check(!rojo(C.saldoLinea(dif, 'Gasto').clase), `gasto con diferencia ${dif}: sin rojo`)
 }
 
 console.log(fallos === 0 ? `\nTODO OK` : `\n${fallos} FALLAS`)

@@ -193,10 +193,15 @@ function getSortValue(p: Presupuesto, key: SortKey): string | number {
   }
 }
 
+// Color de un monto (Presupuestado, Real) por el tipo de su linea. El Gasto iba
+// en rojo SIEMPRE, al 27 % igual que al 204 %, como convencion de "dinero que
+// sale". Eso deja el rojo sin significado justo en la columna de al lado, donde
+// si lo tiene: lo excedido. Desde el 2026-12-18 el gasto va en el mismo azul
+// del ahorro -- cual es cual se lee en la columna Categoria, no hace falta que
+// el color lo repita -- y el verde queda para lo que entra.
 function montoTipoColor(tipo: string) {
   if (tipo === 'Ingreso') return 'text-emerald-600 dark:text-emerald-400'
-  if (tipo === 'Ahorro') return 'text-blue-600 dark:text-blue-400'
-  return 'text-rose-600 dark:text-rose-400' // Gasto
+  return 'text-blue-600 dark:text-blue-400' // Gasto y Ahorro
 }
 
 // Insignia para una linea ya resuelta desde el cierre de quincena -- para que
