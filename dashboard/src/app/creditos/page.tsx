@@ -1,5 +1,6 @@
 'use client'
 
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useCallback, useEffect, useState } from 'react'
 import { Archive, CalendarClock, CreditCard, Pencil, Plus } from 'lucide-react'
 import { FormModal } from '@/components/ui/FormModal'
@@ -100,8 +101,8 @@ export default function CreditosPage() {
     })
   }, [])
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const [creditosRes, pagosRes] = await Promise.all([
         fetch('/api/creditos'),
@@ -113,6 +114,7 @@ export default function CreditosPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void fetchData() }, 0)

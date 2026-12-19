@@ -1,4 +1,5 @@
 'use client'
+import { Sincronizacion } from './Sincronizacion'
 import { ToastProvider } from './Toast'
 import { ThemeProvider } from './ThemeProvider'
 import { CalculatorWidget } from './CalculatorWidget'
@@ -11,7 +12,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider>
       <ToastProvider>
-        {children}
+        <Sincronizacion>{children}</Sincronizacion>
         <AislarFallas nombre="calculadora">
           <CalculatorWidget />
         </AislarFallas>

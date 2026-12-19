@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { Pencil, Plus } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
@@ -33,8 +34,8 @@ export default function UsuariosConfigPage() {
   const [form, setForm] = useState({ nombre: '', phoneWhatsapp: '', activo: true })
   const [formErrors, setFormErrors] = useState<Record<string, string>>({})
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/users')
       setUsers(await res.json())
@@ -42,6 +43,7 @@ export default function UsuariosConfigPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 

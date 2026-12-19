@@ -55,10 +55,10 @@ export function NavBar() {
   return (
     <>
       {/* ── Desktop nav ── */}
-      <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
+      <nav className="hidden md:flex order-last 2xl:order-none w-full 2xl:w-auto justify-between flex-wrap items-center gap-1 text-xs xl:text-sm max-xl:[&_a_svg]:hidden font-medium">
         {links.map(l => (
           <a key={l.href} href={l.href}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors ${
+            className={`flex items-center gap-1.5 px-1 xl:px-2 py-1.5 rounded-lg transition-colors ${
               isActive(l.href)
                 ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 font-semibold'
                 : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -70,7 +70,7 @@ export function NavBar() {
 
         <div className="relative group">
           <button
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-1 xl:px-2 py-1.5 rounded-lg transition-colors cursor-pointer ${
               isConfigActive
                 ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 font-semibold'
                 : 'text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-800'

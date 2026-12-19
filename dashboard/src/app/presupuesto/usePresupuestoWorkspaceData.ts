@@ -1,5 +1,6 @@
 'use client'
 
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useCallback, useEffect, useState } from 'react'
 import { getMexicoDateString } from '@/lib/quincena-selection'
 import { normalizeReferencia, type ReferenciaValores } from '@/lib/referencia'
@@ -39,8 +40,8 @@ export function usePresupuestoWorkspaceData() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
-  const reload = useCallback(async () => {
-    setLoading(true)
+  const reload = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     setError(false)
     try {
       const [qRes, cRes, pRes, cfgRes] = await Promise.all([
@@ -70,6 +71,7 @@ export function usePresupuestoWorkspaceData() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => reload(true))
 
   useEffect(() => { reload() }, [reload])
 

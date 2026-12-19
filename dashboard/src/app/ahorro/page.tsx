@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { PiggyBank, TrendingUp, TrendingDown, Pencil, Trash2, Plus, Target, Wallet } from 'lucide-react'
 import { formatMXN, formatDate } from '@/lib/utils'
@@ -76,8 +77,8 @@ export default function AhorroPage() {
   const [deleteApartadoId, setDeleteApartadoId] = useState<number | null>(null)
   const [deletingApartado, setDeletingApartado] = useState(false)
 
-  const fetchAhorro = useCallback(async () => {
-    setLoading(true)
+  const fetchAhorro = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/ahorro')
       setData(await res.json())
@@ -85,6 +86,7 @@ export default function AhorroPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchAhorro(true))
 
   useEffect(() => { fetchAhorro() }, [fetchAhorro])
 

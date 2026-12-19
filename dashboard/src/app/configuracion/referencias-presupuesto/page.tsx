@@ -1,5 +1,6 @@
 'use client'
 
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, RotateCcw, SlidersHorizontal } from 'lucide-react'
@@ -29,8 +30,8 @@ export default function ReferenciasPresupuestoPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const [qRes, cRes] = await Promise.all([fetch('/api/quincenas'), fetch('/api/configuracion')])
       if (!qRes.ok || !cRes.ok) throw new Error()
@@ -46,6 +47,7 @@ export default function ReferenciasPresupuestoPage() {
       setLoading(false)
     }
   }, [toast])
+  useAlCambiarDatosMilo(() => load(true))
 
   useEffect(() => { load() }, [load])
 
@@ -54,7 +56,7 @@ export default function ReferenciasPresupuestoPage() {
   useEffect(() => {
     setIngreso(seleccionada?.ingresoReferencia != null ? String(seleccionada.ingresoReferencia) : '')
     setLimite(seleccionada?.limiteGastoReferencia != null ? String(seleccionada.limiteGastoReferencia) : '')
-  }, [seleccionada])
+  }, [seleccionada?.id, seleccionada?.ingresoReferencia, seleccionada?.limiteGastoReferencia])
 
   async function guardar(limpiar = false) {
     if (!seleccionada) return

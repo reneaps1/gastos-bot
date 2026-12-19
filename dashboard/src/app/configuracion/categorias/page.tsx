@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { Pencil } from 'lucide-react'
 import { useToast } from '@/components/Toast'
@@ -40,8 +41,8 @@ export default function CategoriasConfigPage() {
   const [form, setForm] = useState({ clasificacion: '', ejemplos: '', activo: true, cuentaParaLimite: true })
   const [formErrors, setFormErrors] = useState<Record<string, string>>({})
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/categorias')
       setCategorias(await res.json())
@@ -49,6 +50,7 @@ export default function CategoriasConfigPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 

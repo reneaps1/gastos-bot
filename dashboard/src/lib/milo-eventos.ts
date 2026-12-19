@@ -8,15 +8,23 @@ import { useEffect, useRef } from 'react'
 // recargar la pagina a mano.
 export const MILO_DATOS_CAMBIARON = 'milo:datos-cambiaron'
 
-export function avisarDatosCambiaron() {
-  window.dispatchEvent(new Event(MILO_DATOS_CAMBIARON))
+type Cambio = { origen?: 'barra'; tareas: Promise<unknown>[] }
+
+export function avisarDatosCambiaron(origen?: 'barra') {
+  const detail: Cambio = { origen, tareas: [] }
+  window.dispatchEvent(new CustomEvent(MILO_DATOS_CAMBIARON, { detail }))
+  return Promise.allSettled(detail.tareas).then(resultados => resultados.every(r => r.status === 'fulfilled'))
 }
 
-export function useAlCambiarDatosMilo(recargar: () => void) {
+export function useAlCambiarDatosMilo(recargar: () => unknown) {
   const ref = useRef(recargar)
   useEffect(() => { ref.current = recargar }, [recargar])
   useEffect(() => {
-    const oyente = () => ref.current()
+    const oyente = (e: Event) => {
+      const tarea = Promise.resolve().then(() => ref.current())
+      if (e instanceof CustomEvent && e.detail?.tareas) e.detail.tareas.push(tarea)
+      else void tarea.catch(console.error)
+    }
     window.addEventListener(MILO_DATOS_CAMBIARON, oyente)
     return () => window.removeEventListener(MILO_DATOS_CAMBIARON, oyente)
   }, [])

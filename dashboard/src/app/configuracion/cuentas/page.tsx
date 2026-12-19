@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { Plus, Pencil, Trash2, Wallet } from 'lucide-react'
 import { useToast } from '@/components/Toast'
@@ -43,8 +44,8 @@ export default function CuentasConfigPage() {
   const [form, setForm] = useState(EMPTY_FORM)
   const [formErrors, setFormErrors] = useState<Record<string, string>>({})
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/cuentas')
       setCuentas(await res.json())
@@ -52,6 +53,7 @@ export default function CuentasConfigPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 

@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Plus, Pencil, Trash2, Search, Filter, Download, Upload, GripVertical, Check, X, Archive, ArchiveRestore, ChevronDown } from 'lucide-react'
 import { useToast } from '@/components/Toast'
@@ -75,8 +76,8 @@ export default function AdminCategoriasPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/categorias')
       setCategorias(await res.json())
@@ -84,6 +85,7 @@ export default function AdminCategoriasPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 
