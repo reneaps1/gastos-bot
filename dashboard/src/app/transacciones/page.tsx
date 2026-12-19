@@ -107,12 +107,16 @@ const MAX_QUINCENAS_PRECARGA = 8
 // El value vacio lo ocupa la opcion-placeholder del select de accion.
 const SIN_USUARIO = '__sin_usuario__'
 
+function nombreLinea(tx: Transaccion) {
+  return tx.presupuesto?.descripcion || (tx.presupuestoId ? 'Línea #' + tx.presupuestoId : 'Sin asignar')
+}
+
 // Descripción y Monto son las columnas núcleo (no se pueden ocultar) --
 // el resto es opcional, elegible desde el menú "Columnas". Método de pago
 // va visible por default junto con las demás.
 const TX_COLUMNS = [
   { key: 'categoria', label: 'Categoría' },
-  { key: 'presupuesto', label: 'Presupuesto' },
+  { key: 'presupuesto', label: 'Línea de presupuesto' },
   { key: 'quincena', label: 'Quincena' },
   { key: 'fecha', label: 'Fecha' },
   { key: 'usuario', label: 'Usuario' },
@@ -1328,7 +1332,7 @@ export default function TransaccionesPage() {
                           : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {tx.presupuestoId ? <><Check size={11} /> Asignada</> : <><AlertCircle size={11} /> Sin asignar</>}
+                      {tx.presupuestoId ? <><Check size={11} /> <span className="max-w-48 whitespace-normal break-words">{nombreLinea(tx)}</span></> : <><AlertCircle size={11} /> Sin asignar</>}
                     </span>
                     <button
                       onClick={e => { e.stopPropagation(); toggleEstatus(tx) }}
@@ -1363,7 +1367,7 @@ export default function TransaccionesPage() {
                       filtro={lista(opcionesFiltroCategoria, categoriaIds, setCategoriaIds)} />
                   )}
                   {colVisible.has('presupuesto') && (
-                    <ColumnHeaderMenu label="Presup." align="center" sortDir={sortDirDe('presupuesto')} onSort={ordenarPor('presupuesto')}
+                    <ColumnHeaderMenu label="Línea de ppto." align="center" sortDir={sortDirDe('presupuesto')} onSort={ordenarPor('presupuesto')}
                       sortLabels={['asignadas primero', 'sin asignar primero']} filtro={filtroAsignacion} />
                   )}
                   {colVisible.has('quincena') && (
@@ -1414,6 +1418,11 @@ export default function TransaccionesPage() {
                       </td>
                       <td className="px-5 py-3.5">
                         <span className="font-medium text-slate-800 dark:text-slate-100 group-hover:text-indigo-700 transition-colors max-w-[200px] block truncate">{tx.descripcion}</span>
+                        {!colVisible.has('presupuesto') && (
+                          <span className={`mt-1 block max-w-[200px] whitespace-normal break-words text-xs ${tx.presupuestoId ? 'text-indigo-600 dark:text-indigo-300' : 'text-amber-700 dark:text-amber-400'}`}>
+                            Ppto. · {nombreLinea(tx)}
+                          </span>
+                        )}
                       </td>
                       {colVisible.has('categoria') && (
                         <td className="px-4 py-3.5">
@@ -1462,11 +1471,11 @@ export default function TransaccionesPage() {
                                   className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-400"
                                   title={`Línea de ${enlaceCruzado(tx)?.categoria?.nombre}, movimiento en ${tx.categoria?.nombre}`}
                                 >
-                                  <Check size={10} /> {enlaceCruzado(tx)?.categoria?.nombre}
+                                  <Check size={10} /> <span className="max-w-48 whitespace-normal break-words">{nombreLinea(tx)} · {enlaceCruzado(tx)?.categoria?.nombre}</span>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400">
-                                  <Check size={10} /> Asignada
+                                  <Check size={10} /> <span className="max-w-48 whitespace-normal break-words">{nombreLinea(tx)}</span>
                                 </span>
                               )
                             ) : (
