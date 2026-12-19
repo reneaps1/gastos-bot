@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { ClipboardList } from 'lucide-react'
 import { formatMXN, formatDate } from '@/lib/utils'
@@ -43,8 +44,8 @@ export default function AuditLogPage() {
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const params = new URLSearchParams()
       if (tablaFilter) params.set('tabla', tablaFilter)
@@ -55,6 +56,7 @@ export default function AuditLogPage() {
       setData(await res.json())
     } finally { setLoading(false) }
   }, [tablaFilter, operacionFilter, page])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 

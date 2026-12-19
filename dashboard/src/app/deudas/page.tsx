@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { Plus, Pencil, Archive, HandCoins } from 'lucide-react'
 import { formatMXN, formatDate } from '@/lib/utils'
@@ -104,8 +105,8 @@ export default function DeudasPage() {
     })
   }, [])
 
-  const fetchDeudas = useCallback(async () => {
-    setLoading(true)
+  const fetchDeudas = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const res = await fetch('/api/deudas')
       const data: Deuda[] = await res.json()
@@ -114,6 +115,7 @@ export default function DeudasPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchDeudas(true))
 
   useEffect(() => { fetchDeudas() }, [fetchDeudas])
 

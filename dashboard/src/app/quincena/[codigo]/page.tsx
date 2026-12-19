@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect } from 'react'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
@@ -32,9 +33,11 @@ export default function QuincenaResumenPage() {
   const [limiteGastoReferencia, setLimiteGastoReferencia] = useState<number | null>(null)
   const [pagosQuincenaVivo, setPagosQuincenaVivo] = useState(0)
 
+  const [version, setVersion] = useState(0)
+  useAlCambiarDatosMilo(() => setVersion(v => v + 1))
   useEffect(() => {
     async function load() {
-      setLoading(true)
+      if (!version) setLoading(true)
       try {
         const rawQuincenas: Quincena[] = await fetch('/api/quincenas').then(r => r.json())
         const data = rawQuincenas.map(normalizeReferencia)
@@ -74,7 +77,7 @@ export default function QuincenaResumenPage() {
       }
     }
     void load()
-  }, [codigo])
+  }, [codigo, version])
 
   if (loading) {
     return (

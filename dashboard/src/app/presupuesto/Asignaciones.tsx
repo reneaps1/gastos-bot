@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronRight, GripHorizontal, RefreshCw, X } from 'lucide-react'
+import { Bell, ChevronRight, GripHorizontal, RefreshCw, X } from 'lucide-react'
 import { formatMXN } from '@/lib/utils'
 import { leer, type Carga, type Movimiento } from './cargaAhora'
 
@@ -50,7 +50,7 @@ function cambio(t: Movimiento, o: Movimiento) {
     t.quincenaId !== o.quincenaId || t.categoriaId !== o.categoriaId
 }
 
-export function useAsignaciones(datos: Carga | null, recargar: (silencioso: boolean) => Promise<boolean>, fallo: boolean, todas: boolean) {
+export function useAsignaciones(datos: Carga | null, recargar: (silencioso: boolean) => Promise<boolean>, fallo: boolean, automatico: boolean) {
   const [activa, setActiva] = useState<number | null>(null)
   const [loteRevisado, setLoteRevisado] = useState('')
   const [borradores, setBorradores] = useState<Record<number, Borrador>>({})
@@ -82,10 +82,10 @@ export function useAsignaciones(datos: Carga | null, recargar: (silencioso: bool
     const timer = setTimeout(() => {
       setHora(new Date().toLocaleTimeString('es-MX'))
       if (!datos.pendientes.length) { setActiva(null); setLoteRevisado(''); return }
-      if (!sessionStorage.getItem(cerrado)) setActiva(id => id ?? datos.pendientes[0].id)
+      if (automatico && !sessionStorage.getItem(cerrado)) setActiva(id => id ?? datos.pendientes[0].id)
     }, 0)
     return () => clearTimeout(timer)
-  }, [datos])
+  }, [datos, automatico])
 
   useEffect(() => {
     if (!abierta) return
@@ -111,18 +111,22 @@ export function useAsignaciones(datos: Carga | null, recargar: (silencioso: bool
   }, [abierta, cerrar])
 
   const abrir = (id: number) => { setActiva(id); setLoteRevisado(''); setError(''); setAviso('') }
-  const barra = <div className="flex items-center gap-2 flex-wrap text-xs">
-    <button type="button" className="flex items-center gap-2 rounded-lg px-3 py-2 bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-200"
-      disabled={actualizando || guardando} onClick={sincronizar}>
-      <RefreshCw size={15} className={actualizando ? 'animate-spin' : ''}/> Sincronizar
-      {!todas && <span className="rounded-full bg-indigo-600 text-white px-2" aria-label="Pendientes">{pendientes.length}</span>}
-    </button>
+  const barra = <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
     <span role="status" className={fallo ? 'text-red-600' : 'text-slate-500 dark:text-slate-400'}>
-      {fallo ? 'Error al actualizar. Reintenta.' : actualizando ? 'Actualizando…' : hora && 'Actualizado ' + hora}
+      {fallo ? 'Error al actualizar' : actualizando ? 'Actualizando…' : hora && <><span className="hidden sm:inline">Actualizado </span>{hora}</>}
       {aviso && ' · ' + aviso}
     </span>
+    <button type="button" className="flex items-center gap-2 rounded-lg px-3 py-2 bg-indigo-600 text-white hover:bg-indigo-700 font-semibold"
+      disabled={actualizando || guardando} onClick={sincronizar}>
+      <RefreshCw size={16} className={actualizando ? 'animate-spin' : ''}/> Actualizar
+    </button>
+    <button type="button" className="flex items-center gap-1 p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-200"
+      title="Movimientos sin presupuesto" aria-label={'Movimientos sin presupuesto: ' + pendientes.length}
+      disabled={guardando || !pendientes.length} onClick={() => abrir(pendientes[0].id)}>
+      <Bell size={17}/><span className="font-semibold">{pendientes.length}</span>
+    </button>
   </div>
-  if (!datos || !pendientes.length) return { barra, panel: null }
+  if (!datos || !pendientes.length) return { barra, panel: null, ventana: null }
 
   const indice = Math.max(0, pendientes.findIndex(t => t.id === activa))
   const t = pendientes[indice]
@@ -187,9 +191,10 @@ export function useAsignaciones(datos: Carga | null, recargar: (silencioso: bool
       </button>)}
     </div>
     <p className="text-xs mt-3 flex justify-between">Gasto fuera de plan <strong>{formatMXN(pendientes.reduce((s,m) => s + (m.tipo === 'Gasto' ? Number(m.monto) : 0), 0))}</strong></p>
-    {abierta && <Flotante cerrar={cerrar} titulo={revision ? 'Revisar asignaciones' : 'Asignar · ' + (indice+1) + ' de ' + pendientes.length}>
+  </section>
+  const ventana = abierta && <Flotante cerrar={cerrar} titulo={revision ? 'Revisar asignaciones' : 'Asignar · ' + (indice+1) + ' de ' + pendientes.length}>
       {error && <p role="alert" className="p-3 text-sm text-red-600">{error}</p>}
-      {!catalogo ? <p className="p-4">{error ? 'Reintenta con Sincronizar.' : 'Cargando cuentas…'}</p> :
+      {!catalogo ? <p className="p-4">{error ? 'Pulsa Actualizar para reintentar.' : 'Cargando cuentas…'}</p> :
       <fieldset disabled={guardando} className="p-4 space-y-3 min-w-0 text-sm">
         {revision ? <>
           <p>Revisa cada movimiento. Toca una fila para corregirla.</p>
@@ -238,9 +243,8 @@ export function useAsignaciones(datos: Carga | null, recargar: (silencioso: bool
           </div>
         </>}
       </fieldset>}
-    </Flotante>}
-  </section>
-  return { barra, panel }
+    </Flotante>
+  return { barra, panel, ventana }
 }
 
 function Flotante({ cerrar, titulo, children }: { cerrar: () => void; titulo: string; children: React.ReactNode }) {

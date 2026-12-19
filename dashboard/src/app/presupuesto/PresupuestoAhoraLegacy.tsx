@@ -26,7 +26,7 @@ import { CuadraTuDinero } from '@/components/resumen/CuadraTuDinero'
 import { quincenasPendientesDeCierre, cuentaParaAgregados } from '@/lib/cierre-quincena'
 import { CierreQuincenaWizard } from '@/components/ui/CierreQuincenaWizard'
 import { cargarAhora, leer, type Carga, type Movimiento } from './cargaAhora'
-import { useAsignaciones } from './Asignaciones'
+import { BarraMilo, usePresupuestoActivo } from '@/components/Sincronizacion'
 import { sumLiquidez, type LiquidezMontos } from '@/lib/liquidez'
 import { DetalleGastoContent } from '@/components/ui/DetalleGastoModal'
 import { TraspasoModal } from '@/components/ui/TraspasoModal'
@@ -464,7 +464,7 @@ export default function PresupuestoPage() {
 
   const datosVista = vista === 'tabla' ? tabla : tarjetas
   const claveVista = (vista === 'tabla' ? selectedTablaQuincenaIds : selectedQuincenaIds).join(',')
-  const asignaciones = useAsignaciones(
+  const asignaciones = usePresupuestoActivo(
     datosVista?.clave === claveVista ? datosVista : null,
     vista === 'tabla' ? fetchPresupuestosTabla : fetchPresupuestos,
     errorCarga, vista === 'tabla' && tablaQuincenaId === ALL_QUINCENAS
@@ -721,7 +721,6 @@ export default function PresupuestoPage() {
           )}
         </div>
         <div className="flex items-center flex-wrap gap-3">
-          {asignaciones.barra}
           {qInfoHeader && (
             <Link href={`/quincena/${qInfoHeader.codigo}`}
               className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 px-3 py-2 rounded-lg transition-colors">
@@ -2062,8 +2061,9 @@ function PresupuestoTabla({
         : 'bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden'}
         role={tablaExpandida ? 'dialog' : undefined} aria-modal={tablaExpandida || undefined} aria-label={tablaExpandida ? 'Tabla de presupuesto expandida' : undefined}>
         {tablaExpandida && (
-          <div className="flex items-center gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
             <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">Presupuesto</span>
+            <BarraMilo />
             <span className="text-xs text-slate-400 dark:text-slate-500">{filasTabla.length} de {presupuestosTabla.length} partidas</span>
             <div className="relative ml-auto w-64">
               <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />

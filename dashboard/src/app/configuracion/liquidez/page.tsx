@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
@@ -143,9 +144,9 @@ function LiquidezConfigContent() {
     persistQuincenaId(id)
   }
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silencioso = false) => {
     if (!quincenaId) { setLoading(false); return }
-    setLoading(true)
+    if (!silencioso) setLoading(true)
     try {
       const params = new URLSearchParams()
       if (quincenaId) params.set('quincenaId', quincenaId)
@@ -169,6 +170,7 @@ function LiquidezConfigContent() {
       setLoading(false)
     }
   }, [quincenaId])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 
@@ -186,6 +188,7 @@ function LiquidezConfigContent() {
     }
   }, [quincenaId])
 
+  useAlCambiarDatosMilo(fetchPresupuestosQ)
   useEffect(() => { fetchPresupuestosQ() }, [fetchPresupuestosQ])
 
   // "Pendiente por cubrir" es ejecucion de presupuesto, no una proyeccion de caja.
@@ -230,6 +233,7 @@ function LiquidezConfigContent() {
     }
   }, [quincenaId])
 
+  useAlCambiarDatosMilo(fetchPagosQuincenaVivo)
   useEffect(() => { fetchPagosQuincenaVivo() }, [fetchPagosQuincenaVivo])
 
   // El plan usa todo ingreso registrado. Para reconciliarlo con caja separamos
@@ -253,6 +257,7 @@ function LiquidezConfigContent() {
     }
   }, [quincenaId])
 
+  useAlCambiarDatosMilo(fetchIngresosVivo)
   useEffect(() => { fetchIngresosVivo() }, [fetchIngresosVivo])
 
   // Estimado por cuenta para comparar contra lo que se teclea: ultimo corte

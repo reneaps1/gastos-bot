@@ -1,5 +1,6 @@
 'use client'
 
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
@@ -166,9 +167,9 @@ function ConciliarContent() {
   const [ajusteDescripcion, setAjusteDescripcion] = useState('')
   const [ajusteSaving, setAjusteSaving] = useState(false)
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silencioso = false) => {
     if (!quincenaId) { if (quincenaResuelta) setLoading(false); return }
-    setLoading(true)
+    if (!silencioso) setLoading(true)
     try {
       const [res, catRes] = await Promise.all([
         fetch(`/api/liquidez/reconciliacion-plan-caja?quincenaId=${quincenaId}`),
@@ -184,6 +185,7 @@ function ConciliarContent() {
       setLoading(false)
     }
   }, [quincenaId, quincenaResuelta, toast])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { void fetchData() }, [fetchData])
 

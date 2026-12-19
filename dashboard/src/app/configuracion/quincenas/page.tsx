@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useToast } from '@/components/Toast'
@@ -84,8 +85,8 @@ export default function QuincenasConfigPage() {
   const [deleteTarget, setDeleteTarget] = useState<Quincena | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  const fetchData = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     try {
       const [pRes, cRes] = await Promise.all([fetch('/api/quincenas'), fetch('/api/configuracion')])
       setPeriodos(await pRes.json())
@@ -95,7 +96,7 @@ export default function QuincenasConfigPage() {
         ingresoReferencia: cData.ingresoReferencia != null ? Number(cData.ingresoReferencia) : null,
         limiteGastoReferencia: cData.limiteGastoReferencia != null ? Number(cData.limiteGastoReferencia) : null,
       })
-      setRefForm({
+      if (!silencioso) setRefForm({
         ingreso: cData.ingresoReferencia != null ? String(cData.ingresoReferencia) : '',
         limite: cData.limiteGastoReferencia != null ? String(cData.limiteGastoReferencia) : '',
       })
@@ -103,6 +104,7 @@ export default function QuincenasConfigPage() {
       setLoading(false)
     }
   }, [])
+  useAlCambiarDatosMilo(() => fetchData(true))
 
   useEffect(() => { fetchData() }, [fetchData])
 

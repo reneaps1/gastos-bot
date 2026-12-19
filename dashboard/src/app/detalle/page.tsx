@@ -1,4 +1,5 @@
 'use client'
+import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { useState, useEffect, useCallback } from 'react'
 import { formatMXN, formatDate, formatDateStr } from '@/lib/utils'
 import { TrendingUp, TrendingDown, PiggyBank, ArrowRight, ChevronRight, ChevronLeft, ChevronDown, Plus, Loader2, Check, AlertTriangle, Droplets } from 'lucide-react'
@@ -186,10 +187,10 @@ export default function DashboardPage() {
     }
   }
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silencioso = false) => {
     const quincenaMode = granularidad === 'quincena'
     if (quincenaMode && !quincenaId) { setLoading(false); return }
-    setLoading(true)
+    if (!silencioso) setLoading(true)
     try {
       const periodo = quincenaMode ? null : getPeriodoRange(granularidad, periodoAnchor)
       const txUrl = quincenaMode
@@ -308,6 +309,7 @@ export default function DashboardPage() {
       })
     } finally { setLoading(false) }
   }, [quincenaId, granularidad, periodoAnchor])
+  useAlCambiarDatosMilo(() => Promise.all([fetchData(true), fetchPendientesCierre()]))
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void fetchData() }, 0)

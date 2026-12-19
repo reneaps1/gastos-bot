@@ -289,14 +289,15 @@ export default function TransaccionesPage() {
     return params.toString()
   }, [selectedQuincenaIds, tipos, categoriaIds, userIds, estatuses, metodoPagoIds, cuentaIds, asignacion, debouncedSearch, montoRango, fechaRango, orden])
 
-  const fetchTxs = useCallback(async () => {
+  const fetchTxs = useCallback(async (silencioso = false) => {
     if (!quincenaId) { setLoading(false); return }
-    setLoading(true)
+    if (!silencioso) setLoading(true)
     const params = new URLSearchParams(filtrosQS)
     params.set('page', page.toString())
     params.set('limit', LIMIT.toString())
     try {
       const res = await fetch(`/api/transacciones?${params}`)
+      if (silencioso && !res.ok) throw new Error('No se pudieron actualizar las transacciones')
       const json = await res.json()
       setTxs(json.data ?? [])
       setTotal(json.pagination?.total ?? 0)
@@ -310,7 +311,7 @@ export default function TransaccionesPage() {
   }, [fetchTxs])
 
   // Milo puede registrar, editar o borrar movimientos desde su chat.
-  useAlCambiarDatosMilo(() => { void fetchTxs() })
+  useAlCambiarDatosMilo(() => fetchTxs(true))
 
   // La seleccion solo alcanza a la pagina visible, asi que al cambiar de pagina
   // o de filtro hay que soltarla: arrastrar ids de una vista anterior dejaria al
