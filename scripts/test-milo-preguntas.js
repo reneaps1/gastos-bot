@@ -192,6 +192,10 @@ const fakeDeepseek = {
     // modelo falso decide como lo haria el real: con el ruteo de siempre y,
     // en lo ambiguo, con lo que diga el clasificador.
     const pregunta = preguntaActual(messages)
+    if (pregunta === '123 papeleria' || pregunta === '¿Cuánto gasté en Papelería?') {
+      return JSON.stringify({ action: 'answer', answer: 'Anotado: Papelería $123.00.' })
+    }
+    if (pregunta === '124 papeleria') return JSON.stringify({ action: 'answer', answer: 'Listo.' })
     const conRegistro = messages[0]?.content?.includes('"registrar_gasto"')
     let eleccion = conRegistro ? await movimientoDeTelegram(pregunta) : null
     if (!eleccion) eleccion = elegirHerramienta(pregunta, messages)
@@ -527,6 +531,26 @@ async function main() {
     const r3 = await preguntar('200 super')
     check('un gasto claro se registra aunque la IA este caida', creadas().length === antes + 1 && /registrado/i.test(r3?.message || ''), r3?.message)
     modeloCaido = false
+  }
+
+  {
+    require(path.join(SRC, 'financeAgent')).olvidar(null)
+    const antes = creadas().length
+    const gasto = await preguntar('123 papeleria')
+    check('Papelería sin herramienta se registra una vez', creadas().length === antes + 1 && Number(creadas().at(-1)?.[2].monto) === 123, gasto?.message)
+    check('se entrega el recibo real y no el Anotado del modelo', /registrado/i.test(gasto?.message) && !/Anotado/i.test(gasto?.message), gasto?.message)
+    const pregunta = await preguntar('¿Cuánto gasté en Papelería?')
+    check('una consulta no crea un gasto aunque el modelo diga Anotado', creadas().length === antes + 1 && /No pude verificar/.test(pregunta?.message), pregunta?.message)
+    const listo = await preguntar('124 papeleria')
+    check('el formato breve no depende de la palabra Anotado', creadas().length === antes + 2 && /registrado/i.test(listo?.message), listo?.message)
+    const buscar = fakePrisma.transaccion.findUnique
+    try {
+      fakePrisma.transaccion.findUnique = async () => null
+      const fallo = await preguntar('125 papeleria')
+      check('si falla la verificación no se duplica ni se declara éxito', creadas().length === antes + 3 && /No pude verificar/.test(fallo?.message), fallo?.message)
+    } finally {
+      fakePrisma.transaccion.findUnique = buscar
+    }
   }
 
   console.log('\n[9] La IA nunca escribe: solo los gastos registrados (y su linea sugerida)')
