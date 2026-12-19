@@ -186,7 +186,7 @@ const REGLA_SOLO_LECTURA = '- No puedes registrar, borrar ni mover nada. Si te p
 // que el). Un gasto claro y nuevo se registra al momento con registrar_gasto;
 // lo demas se propone con boton. El caso que esto evita: en pleno corte de
 // liquidez, "En Banamex tengo 12,623" se registro como un GASTO (2026-11-14).
-const REGLA_GASTO_TELEGRAM = `- Movimiento nuevo en formato claro (monto + qué, p. ej. "200 super", "1581, 3b", "uber 85 ayer con tarjeta", "me pagaron 5000"): llama registrar_gasto con el texto TAL CUAL lo escribió el usuario; se guarda al momento, sin botón, y el bot manda su propia confirmación. Tu respuesta después: una línea corta ("Anotado.") o nada más que agregar.
+const REGLA_GASTO_TELEGRAM = `- Movimiento nuevo en formato claro (monto + qué, p. ej. "200 super", "1581, 3b", "uber 85 ayer con tarjeta", "me pagaron 5000"): llama registrar_gasto con el texto TAL CUAL lo escribió el usuario. Solo el servidor confirma el registro. Nunca digas que lo anotaste o guardaste. Si falta información, pregunta.
 - NO uses registrar_gasto si el mensaje responde a algo que tú preguntaste o a la tarea en curso (un saldo de cuenta durante un corte de liquidez, un monto que pediste para una propuesta, "0", "nada"), ni si es algo que no es claramente un movimiento nuevo: en esos casos sigue la tarea o usa proponer_registrar_movimiento.
 - Mover un gasto que ya existe a otra línea o categoría ("el gasto de suerox mándalo a diversión", "pon la gasolina en transporte"): proponer_reasignar_gasto.
 - Si dudas si es un gasto nuevo o la respuesta a la plática, pregunta en una línea.`
@@ -265,6 +265,12 @@ En CADA paso responde SOLO un objeto JSON válido, con uno de estos formatos:
 {"action":"answer","answer":"respuesta final para el usuario"${acciones ? ',"plan":"título del plan en pocas palabras, solo si propusiste cambios"' : ''}}`
 }
 
+// Defensa adicional para turnos que no siguen el formato breve de un gasto.
+function afirmaRegistro(texto) {
+  const limpio = texto.normalize('NFC').replace(/[*_`]/g, '')
+  return /(?:^|[.!\n]\s*)[^\p{L}\d¿?]*(?:(?:listo|perfecto|hecho|ok)[,!: ]+)?(?:(?:ya|te|lo|la|he|se|quedó|fue|el gasto|el movimiento|la compra)\s+)*(?:(?:anot|registr|guard|apunt|captur|agreg)(?:é|ó|ad[oa])|ya quedó)(?!\p{L})/iu.test(limpio)
+}
+
 // Texto seguro para Telegram: se manda sin parse_mode, asi que cualquier
 // marca de Markdown se veria literal. Se limpia y se corta al tope.
 function limpiarRespuesta(texto) {
@@ -333,7 +339,7 @@ function llamadasDe(plan) {
 // `continuacionDe`: el plan recien aplicado, cuando este turno es su
 // continuacion (el agente verifica y propone la etapa siguiente).
 // `iniciativa`: { clave } cuando Milo habla por su cuenta (src/iniciativaMilo.js).
-async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_MS, acciones = null, autor = null, canal = 'telegram', registrarGasto = null, reasignarGasto = null, onProgreso = null, continuacionDe = null, iniciativa = null } = {}) {
+async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_MS, acciones = null, autor = null, canal = 'telegram', registrarGasto = null, gastoBreve = false, reasignarGasto = null, onProgreso = null, continuacionDe = null, iniciativa = null } = {}) {
   const limite = Date.now() + deadlineMs
   const quedaTiempo = () => limite - Date.now()
   const lista = proveedores()
@@ -384,6 +390,21 @@ async function answer(question, { senderName, chatId = null, deadlineMs = TOPE_M
   // lo que quien llama necesita para mandar la respuesta y los botones.
   async function terminar(texto, provider, titulo = null) {
     const ids = propuestas()
+    if (registrarGasto) {
+      // Tampoco guardar en memoria un recibo inventado: podría contaminar
+      // el siguiente turno ("cámbialo", "bórralo").
+      const alta = trace.find(t => t.tool === 'registrar_gasto' && t.ok)?.result?.registrado
+      if (alta?.id) {
+        texto = `Movimiento #${alta.id} registrado: ${alta.descripcion} ($${alta.monto}).`
+      } else if (afirmaRegistro(texto) || (gastoBreve && !ids.length && !/[¿?]/.test(texto))) {
+        if (ids.length) texto = 'Revisa los cambios pendientes y confirma para aplicarlos.'
+        else {
+          console.warn('TELEGRAM_CONFIRMACION_SIN_REGISTRO')
+          const recuperable = afirmaRegistro(texto) || /^[¡ ]*(listo|hecho)[.! ]*$/i.test(texto)
+          return { registroSinVerificar: true, recuperable, provider, trace }
+        }
+      }
+    }
     let plan = null
     const enPlan = ids.length >= 2 || (ids.length === 1 && (notas.length > 0 || Boolean(iniciativa)))
     if (acciones && enPlan) {

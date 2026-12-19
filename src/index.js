@@ -602,7 +602,7 @@ async function resolveMiloUser(message) {
 async function saveTelegramTransaction(parsed, user, categoria, metodoPago, quincena) {
   const { tipo, direccion } = resolverTipoYDireccion(categoria.tipo, parsed.tipo, parsed.direccion ?? null)
 
-  return prisma.transaccion.create({
+  const creada = await prisma.transaccion.create({
     data: {
       fecha: parsed.fecha,
       quincenaId: quincena.id,
@@ -621,6 +621,14 @@ async function saveTelegramTransaction(parsed, user, categoria, metodoPago, quin
       source: 'telegram',
     },
   })
+  if (!Number.isInteger(creada?.id)) throw new Error('Telegram: falta ID del movimiento')
+  const guardada = await prisma.transaccion.findUnique({ where: { id: creada.id } })
+  if (!guardada || guardada.id !== creada.id || guardada.source !== 'telegram' ||
+      Number(guardada.monto) !== Number(creada.monto) || guardada.quincenaId !== quincena.id ||
+      guardada.userId !== creada.userId || guardada.descripcion !== creada.descripcion) {
+    throw new Error('Telegram: no se pudo verificar el movimiento creado')
+  }
+  return guardada
 }
 
 app.get('/webhook', (req, res) => {
@@ -1925,11 +1933,21 @@ app.post('/telegram/webhook', async (req, res) => {
     // de linea); lo demas lo contesta o lo propone con boton.
     await memoriaMilo.cargar(message.chatId)
 
+    const esperaRespuesta = memoriaMilo.preguntaPendiente(message.chatId, { autor: message.telegramUserId })
+    const { ruta } = clasificarMensaje(message.text)
+    const gastoBreve = ruta === 'gasto' && !esperaRespuesta &&
+      /^\s*\$?\d+(?:[.,]\d+)*[ ,]+\p{L}[\p{L} .'-]*$/u.test(message.text) &&
+      !/\b(?:saldo|tengo|quedan?|corte|presupuesto|debo|disponible|cuenta|transferencia|ahorro|ingreso|propuesta|límite|limite|meta|banamex|bbva|efectivo|traspaso)\b/i.test(message.text)
     let registrado = null
+    let intentoRegistro = false
+    let rechazoExplicado = false
     const registrarGasto = async texto => {
       // Un mensaje, a lo mas un registro directo: si el modelo repite la
       // herramienta no se duplica el gasto.
       if (registrado) return { ok: false, error: `Ya registré el movimiento #${registrado.id} con este mensaje.` }
+      if (intentoRegistro) return { ok: false, error: 'Ya se intentó registrar este mensaje. No repitas la operación.' }
+      intentoRegistro = true
+      if (gastoBreve) texto = message.text
       let aiData = null
       if (aiRouter.isEnabled()) {
         try {
@@ -1939,7 +1957,10 @@ app.post('/telegram/webhook', async (req, res) => {
         }
       }
       const tx = await registrarGastoTelegram({ ...message, text: texto }, user, senderName, aiData?.type === 'expense' ? aiData : null)
-      if (!tx) return { ok: false, error: 'No se registró; el bot ya le dijo al usuario por qué.' }
+      if (!tx) {
+        rechazoExplicado = true
+        return { ok: false, error: 'No se registró; el bot ya le dijo al usuario por qué.' }
+      }
       registrado = tx
       return { ok: true, movimiento: { id: tx.id, descripcion: tx.descripcion, monto: Number(tx.monto) } }
     }
@@ -1963,6 +1984,7 @@ app.post('/telegram/webhook', async (req, res) => {
         autor: message.telegramUserId,
         canal: 'telegram',
         registrarGasto,
+        gastoBreve,
         reasignarGasto,
         acciones: { chatId: message.chatId, userId: user?.id ?? null, solicitante: senderName, autor: message.telegramUserId },
         onProgreso: texto => avance.avisar(texto),
@@ -1971,14 +1993,40 @@ app.post('/telegram/webhook', async (req, res) => {
       console.error('Telegram finance agent error:', error)
     }
 
+    const avisarSinVerificar = async () => {
+      const aviso = 'No pude verificar el registro. Revisa Transacciones antes de reenviarlo para evitar duplicados.'
+      if (!(await avance.terminar(aviso))) await telegram.sendTelegramMessage(message.chatId, aviso, message.messageId)
+      logTelegramQA({ chatId: message.chatId, ruta: 'registro-sin-verificar', inicio, pregunta: message.text, respuesta: aviso })
+    }
+    if (intentoRegistro && !registrado) {
+      if (rechazoExplicado) await avance.terminar('No se registró el movimiento.')
+      else await avisarSinVerificar()
+      return
+    }
+    if (registrado && !agentResult?.acciones?.length && !agentResult?.plan) {
+      const respuesta = `Movimiento #${registrado.id} registrado.`
+      await avance.terminar(respuesta)
+      if (!agentResult) recordarGasto(message, registrado)
+      logTelegramQA({ chatId: message.chatId, ruta: 'gasto-agente', inicio, pregunta: message.text, respuesta,
+        herramientas: (agentResult?.trace || []).map(t => t.tool), proveedor: agentResult?.provider })
+      return
+    }
+    if (agentResult?.registroSinVerificar) {
+      // Solo recuperar el formato breve del usuario, nunca un monto inventado
+      // por el modelo ni un saldo que responde a una pregunta anterior.
+      if (!gastoBreve || !agentResult.recuperable || reasignado || agentResult.trace.length) {
+        await avisarSinVerificar()
+        return
+      }
+      agentResult = null
+    }
+
     // Sin IA (Claude y DeepSeek caidos o sin llave) quedan los caminos
     // deterministas de antes, para que lo basico no dependa de un proveedor
     // externo: un gasto en formato claro se registra con el parser, "el gasto
     // de X mandalo a Y" propone con boton, y un numero ambiguo pide el
     // formato. Nunca si Milo esta esperando una respuesta de esta persona.
     if (!agentResult && !registrado && !reasignado) {
-      const { ruta } = clasificarMensaje(message.text)
-      const esperaRespuesta = memoriaMilo.preguntaPendiente(message.chatId, { autor: message.telegramUserId })
       if (esperaRespuesta && (ruta === 'gasto' || ruta === 'ambiguo')) {
         console.log(`TELEGRAM_RESPUESTA_A_MILO: chat=${message.chatId} ruta=${ruta}: Milo esperaba respuesta; sin IA no se registra`)
       }
@@ -1989,7 +2037,15 @@ app.post('/telegram/webhook', async (req, res) => {
       }
       if (ruta === 'gasto' && !esperaRespuesta) {
         console.error(`TELEGRAM_SIN_IA: el agente no contesto; se registra con el parser chat=${message.chatId}`)
-        const tx = await registrarGastoTelegram(message, user, senderName, null)
+        let tx
+        try {
+          tx = await registrarGastoTelegram(message, user, senderName, null)
+        } catch (error) {
+          console.error('TELEGRAM_REGISTRO_NO_VERIFICADO', error.message)
+          await avisarSinVerificar()
+          return
+        }
+        await avance.terminar(tx ? `Movimiento #${tx.id} registrado.` : 'No se registró el movimiento.')
         recordarGasto(message, tx)
         logTelegramQA({ chatId: message.chatId, ruta: 'gasto', inicio, pregunta: message.text, respuesta: tx ? `registrado #${tx.id}` : 'sin registrar' })
         return
@@ -2001,14 +2057,12 @@ app.post('/telegram/webhook', async (req, res) => {
       }
     }
 
-    // Ya se registro y el bot ya mando la confirmacion con sus botones: un
-    // "Anotado." del agente seria un mensaje de mas. Si el agente tiene algo
-    // que agregar (una alerta, una propuesta), si se manda.
-    if ((registrado || reasignado) && agentResult && !(agentResult.acciones || []).length && !agentResult.plan && String(agentResult.reply || '').length < 60) {
+    // El selector de línea ya se envió. Elegir una opción sigue pendiente.
+    if (reasignado && agentResult && !(agentResult.acciones || []).length && !agentResult.plan && String(agentResult.reply || '').length < 60) {
       // Si alcanzo a salir una linea de avance, no se queda en "⏳".
-      await avance.terminar(agentResult.reply || 'Anotado.')
+      await avance.terminar('Elige la línea de presupuesto.')
       logTelegramQA({
-        chatId: message.chatId, ruta: registrado ? 'gasto-agente' : 'reasignar-agente', inicio, pregunta: message.text, respuesta: registrado ? `registrado #${registrado.id}` : 'opciones de linea',
+        chatId: message.chatId, ruta: 'reasignar-agente', inicio, pregunta: message.text, respuesta: 'opciones de linea',
         herramientas: (agentResult.trace || []).map(t => t.tool), proveedor: agentResult.provider,
       })
       return
