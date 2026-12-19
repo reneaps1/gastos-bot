@@ -1,0 +1,41 @@
+name: Reporte matutino de Milo
+on:
+  schedule:
+    # 08:00 America/Mexico_City. Actions puede retrasarse.
+    - cron: '0 14 * * *'
+  workflow_dispatch:
+permissions: {}
+
+concurrency:
+  group: reporte-matutino
+  cancel-in-progress: false
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Pedir el reporte al bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_SERVICE_URL: ${{ secrets.TELEGRAM_SERVICE_URL }}
+        run: |
+          set -uo pipefail
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_SERVICE_URL" ]; then
+            echo "::error::Faltan los secrets TELEGRAM_BOT_TOKEN o TELEGRAM_SERVICE_URL"
+            exit 1
+          fi
+          token=$(printf 'cron:%s' "$TELEGRAM_BOT_TOKEN" | sha256sum | cut -d' ' -f1)
+          url="${TELEGRAM_SERVICE_URL%/}/cron/reporte-matutino"
+          for intento in 1 2 3; do
+            code=$(curl -sS -o respuesta.json -w '%{http_code}' --max-time 120 -X POST -H "X-Cron-Token: $token" "$url" || echo 000)
+            echo "Intento $intento -> HTTP $code"
+            if [ "$code" = "200" ]; then
+              grep -q fueraDeHorario respuesta.json && exit 1
+              exit 0
+            fi
+
+            sleep 30
+          done
+          echo "::error::El bot no respondio 200 despues de 3 intentos"
+          exit 1
