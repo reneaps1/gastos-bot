@@ -63,6 +63,7 @@ const clasificador = require('./clasificador')
 const entrenamiento = require('./entrenamiento')
 const entrenamientoPalabras = require('./entrenamientoPalabras')
 const resumenDiario = require('./resumenDiario')
+const reporteMatutino = require('./reporteMatutino')
 const { lineasPara } = require('./sugerenciaLinea')
 const cuentaGasto = require('./cuentaGasto')
 const cuentas = cuentaGasto.crear(prisma)
@@ -1896,6 +1897,14 @@ app.post('/telegram/webhook', async (req, res) => {
   const dejarDeEscribir = empezarEscribiendo(message.chatId)
   try {
     const inicio = Date.now()
+    if (/^(?:\/reporte|(?:milo,? )?(?:dame |manda |envíame )?(?:el |un )?reporte (?:quincenal|en imagen))$/i.test(message.text.trim())) {
+      try {
+        await reporteMatutino.enviar(message.chatId)
+      } catch {
+        await telegram.sendTelegramMessage(message.chatId, 'No pude entregar el reporte. Revisa la quincena activa e intenta otra vez.')
+      }
+      return
+    }
 
     // "vamos a entrenar": la sesion de entrenamiento del clasificador
     // (src/entrenamiento.js). Va antes que todo: no es un gasto ni una pregunta.
@@ -2151,6 +2160,16 @@ function revisarIniciativa() {
     enviar: (chat, resultado) => enviarRespuestaDelAgente(chat, resultado),
   })
 }
+
+app.post('/cron/reporte-matutino', async (req, res) => {
+  if (!resumenDiario.autorizado(req.get('X-Cron-Token'))) return res.sendStatus(403)
+  try {
+    return res.json(await reporteMatutino.enviar(resumenDiario.chatDestino(), true))
+  } catch {
+    console.error('REPORTE_MATUTINO_ERROR')
+    return res.sendStatus(503)
+  }
+})
 
 app.post('/cron/resumen-diario', async (req, res) => {
   if (!resumenDiario.autorizado(req.get('X-Cron-Token'))) {
