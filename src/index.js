@@ -2143,6 +2143,11 @@ agenteWeb.montar(app, {
   memoriaMilo,
 })
 
+// MCP es opt-in y solo lectura. No modifica el canal web ni los webhooks.
+if (process.env.MILO_MCP_ENABLED === 'true') {
+  require('./miloMcp').mount(app, { financeAgent, executeReadTool: require('./miloTools').executeTool })
+}
+
 // Milo por iniciativa propia: arma el plan con el agente y lo manda al chat
 // del resumen. Sin autor: lo confirma cualquiera de ese chat (ya esta en la
 // lista blanca). Sin registrarGasto: no hay mensaje del usuario que registrar.
