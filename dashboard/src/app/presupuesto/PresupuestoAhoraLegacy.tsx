@@ -25,7 +25,9 @@ import { ResumenKpis } from '@/components/resumen/ResumenKpis'
 import { CuadraTuDinero } from '@/components/resumen/CuadraTuDinero'
 import { quincenasPendientesDeCierre, cuentaParaAgregados } from '@/lib/cierre-quincena'
 import { CierreQuincenaWizard } from '@/components/ui/CierreQuincenaWizard'
-import { sumLiquidez, normalizeMontos, type LiquidezMontos } from '@/lib/liquidez'
+import { cargarAhora, leer, type Carga, type Movimiento } from './cargaAhora'
+import { useAsignaciones } from './Asignaciones'
+import { sumLiquidez, type LiquidezMontos } from '@/lib/liquidez'
 import { DetalleGastoContent } from '@/components/ui/DetalleGastoModal'
 import { TraspasoModal } from '@/components/ui/TraspasoModal'
 import { PresupuestoAnalisis } from './PresupuestoAnalisis'
@@ -103,12 +105,6 @@ function buildGrupos(presupuestos: Presupuesto[]): PresupuestoGrupo[] {
   }
   return Array.from(map.values())
 }
-interface TxSinPresupuesto {
-  id: number; descripcion: string; monto: string | number; tipo: string
-  categoria: { id: number; nombre: string }; fecha: string; estatus: 'Pagado' | 'Pendiente'
-  quincenaId: number
-}
-
 const EMPTY_FORM = {
   categoriaId: '', descripcion: '', tipo: 'Gasto',
   montoPresupuestado: '', clasificacion: '', notas: '',
@@ -281,7 +277,7 @@ export default function PresupuestoPage() {
   const [configLoading, setConfigLoading] = useState(false)
   const [frecuenciaPagoDefault, setFrecuenciaPagoDefault] = useState<string | null>(null)
 
-  const [txSinPresupuesto, setTxSinPresupuesto] = useState<TxSinPresupuesto[]>([])
+  const [txSinPresupuesto, setTxSinPresupuesto] = useState<Movimiento[]>([])
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
 
   const [modalOpen, setModalOpen] = useState(false)
@@ -357,23 +353,34 @@ export default function PresupuestoPage() {
     return Array.from(new Set([tablaQuincenaId, ...extraTablaQuincenaIds].filter(Boolean)))
   }, [tablaQuincenaId, extraTablaQuincenaIds])
 
-  const fetchPresupuestosTabla = useCallback(async () => {
-    setTablaLoading(true)
+
+  const [tabla, setTabla] = useState<Carga | null>(null)
+  const [tarjetas, setTarjetas] = useState<Carga | null>(null)
+  const peticionTabla = useRef<AbortController | null>(null)
+  const peticionTarjetas = useRef<AbortController | null>(null)
+  const [errorCarga, setErrorCarga] = useState(false)
+  const fetchPresupuestosTabla = useCallback(async (silencioso = false) => {
+    peticionTabla.current?.abort()
+    const control = peticionTabla.current = new AbortController()
+    if (!silencioso) setTablaLoading(true)
     try {
-      if (tablaQuincenaId === ALL_QUINCENAS) {
-        setPresupuestosTabla(await (await fetch('/api/presupuestos')).json())
-      } else {
-        const porQuincena = await Promise.all(
-          selectedTablaQuincenaIds.map(id => fetch(`/api/presupuestos?quincenaId=${id}`).then(r => r.json()))
-        )
-        setPresupuestosTabla(porQuincena.flat())
-      }
-    } finally { setTablaLoading(false) }
+      const datos = tablaQuincenaId === ALL_QUINCENAS ? null : await cargarAhora(selectedTablaQuincenaIds, control.signal)
+      const filas = datos?.lineas ?? await leer<Presupuesto[]>('/api/presupuestos', control.signal)
+      if (control.signal.aborted) return false
+      setTabla(datos)
+      setPresupuestosTabla(filas)
+      setErrorCarga(false)
+      return true
+    } catch {
+      if (!control.signal.aborted) setErrorCarga(true)
+      return false
+    } finally { if (!control.signal.aborted) setTablaLoading(false) }
   }, [tablaQuincenaId, selectedTablaQuincenaIds])
 
   useEffect(() => {
-    if (vista === 'tabla') fetchPresupuestosTabla()
-  }, [vista, fetchPresupuestosTabla])
+    if (vista === 'tabla' && quincenas.length) void fetchPresupuestosTabla()
+    return () => peticionTabla.current?.abort()
+  }, [vista, fetchPresupuestosTabla, quincenas])
 
   // Balance por Q necesita el detalle de TODAS las quincenas (no solo la
   // seleccionada) para poder agregar por periodo y alimentar la analitica —
@@ -426,47 +433,42 @@ export default function PresupuestoPage() {
     else { setSortKey('quincena'); setSortDir('desc') }
   }
 
-  const fetchPresupuestos = useCallback(async () => {
-    if (selectedQuincenaIds.length === 0) return
-    setLoading(true)
+  const fetchPresupuestos = useCallback(async (silencioso = false) => {
+    if (!selectedQuincenaIds.length) return false
+    peticionTarjetas.current?.abort()
+    const control = peticionTarjetas.current = new AbortController()
+    if (!silencioso) setLoading(true)
     try {
-      // Un fetch por quincena seleccionada y se concatenan los resultados --
-      // calcularFaltaPorPagar/buildGrupos ya son agnosticos a quincena (cada
-      // fila trae su propio quincenaId), asi que combinan solas sin tocar
-      // los endpoints ni esas funciones. La liquidez sigue atada solo a
-      // `quincenaId` (la quincena "principal") -- no tiene un concepto
-      // natural de "combinada" entre varias quincenas.
-      const [porQuincena, liqRes] = await Promise.all([
-        Promise.all(selectedQuincenaIds.map(async id => {
-          const [presupRes, txRes] = await Promise.all([
-            fetch(`/api/presupuestos?quincenaId=${id}`),
-            fetch(`/api/transacciones?quincenaId=${id}&limit=500`),
-          ])
-          return { data: await presupRes.json() as Presupuesto[], txData: await txRes.json() }
-        })),
-        fetch(`/api/liquidez?quincenaId=${quincenaId}`),
-      ])
-
-      const data = porQuincena.flatMap(r => r.data)
-      const transacciones: Array<TxSinPresupuesto & { presupuestoId: number | null }> =
-        porQuincena.flatMap(r => r.txData.data ?? [])
-      const liqData = await liqRes.json()
-
-      setPresupuestos(data)
-      setQuincenaActual(quincenas.find(q => q.id.toString() === quincenaId) ?? data.find(p => p.quincenaId.toString() === quincenaId)?.quincena ?? null)
-
-      setTxSinPresupuesto(transacciones.filter(t => t.presupuestoId == null))
-      setGastoParaLimite(porQuincena.reduce((s, r) => s + Number(r.txData.totales?.GastoParaLimite ?? 0), 0))
-      setIngresosReal(porQuincena.reduce((s, r) => s + Number(r.txData.totales?.Ingreso ?? 0), 0))
-
-      setPendientePorPagar(calcularFaltaPorPagar(data))
-
-      const rawSnap = Array.isArray(liqData) && liqData.length > 0 ? liqData[0] : null
-      setLiquidezSnapshot(rawSnap ? { ...normalizeMontos(rawSnap), faltaPagar: Number(rawSnap.faltaPagar) || 0 } : null)
-    } finally { setLoading(false) }
+      const datos = await cargarAhora(selectedQuincenaIds, control.signal)
+      if (control.signal.aborted) return false
+      setTarjetas(datos)
+      setPresupuestos(datos.lineas)
+      setQuincenaActual(quincenas.find(q => String(q.id) === quincenaId) ?? null)
+      setTxSinPresupuesto(datos.pendientes)
+      setGastoParaLimite(datos.totales.limite)
+      setIngresosReal(datos.totales.ingreso)
+      setPendientePorPagar(calcularFaltaPorPagar(datos.lineas))
+      setLiquidezSnapshot(datos.snap)
+      setErrorCarga(false)
+      return true
+    } catch {
+      if (!control.signal.aborted) setErrorCarga(true)
+      return false
+    } finally { if (!control.signal.aborted) setLoading(false) }
   }, [selectedQuincenaIds, quincenaId, quincenas])
 
-  useEffect(() => { fetchPresupuestos() }, [fetchPresupuestos])
+  useEffect(() => {
+    void fetchPresupuestos()
+    return () => peticionTarjetas.current?.abort()
+  }, [fetchPresupuestos, vista])
+
+  const datosVista = vista === 'tabla' ? tabla : tarjetas
+  const claveVista = (vista === 'tabla' ? selectedTablaQuincenaIds : selectedQuincenaIds).join(',')
+  const asignaciones = useAsignaciones(
+    datosVista?.clave === claveVista ? datosVista : null,
+    vista === 'tabla' ? fetchPresupuestosTabla : fetchPresupuestos,
+    errorCarga, vista === 'tabla' && tablaQuincenaId === ALL_QUINCENAS
+  )
 
   function openCreate() {
     setEditingP(null)
@@ -719,6 +721,7 @@ export default function PresupuestoPage() {
           )}
         </div>
         <div className="flex items-center flex-wrap gap-3">
+          {asignaciones.barra}
           {qInfoHeader && (
             <Link href={`/quincena/${qInfoHeader.codigo}`}
               className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 px-3 py-2 rounded-lg transition-colors">
@@ -786,7 +789,7 @@ export default function PresupuestoPage() {
           tablaQuincenaId={tablaQuincenaId} setTablaQuincenaId={selectTablaQuincena}
           extraTablaQuincenaIds={extraTablaQuincenaIds} onToggleExtraTablaQuincena={toggleExtraTablaQuincena}
           onClearExtraTablaQuincenas={clearExtraTablaQuincenas}
-          selectedTablaQuincenaIds={selectedTablaQuincenaIds} onDataChanged={fetchPresupuestosTabla}
+          selectedTablaQuincenaIds={selectedTablaQuincenaIds} datos={tabla} panel={asignaciones.panel}
           presupuestosTabla={presupuestosTabla} tablaLoading={tablaLoading}
           tablaCategoriaId={tablaCategoriaId} setTablaCategoriaId={setTablaCategoriaId}
           tablaClasificacion={tablaClasificacion} setTablaClasificacion={setTablaClasificacion}
@@ -1059,14 +1062,7 @@ export default function PresupuestoPage() {
         </div>
       )}
 
-      {/* Movimientos sin presupuesto */}
-      {!loading && (
-        <TxSinPresupuestoPanel
-          txSinPresupuesto={txSinPresupuesto} setTxSinPresupuesto={setTxSinPresupuesto}
-          presupuestos={presupuestos} categorias={categorias}
-          onAssigned={fetchPresupuestos}
-        />
-      )}
+      {asignaciones.panel}
 
       {/* Buscador */}
       {!loading && grupos.length > 0 && (
@@ -1773,7 +1769,8 @@ interface PresupuestoTablaProps {
   extraTablaQuincenaIds: Set<string>; onToggleExtraTablaQuincena: (id: string) => void
   onClearExtraTablaQuincenas: () => void
   selectedTablaQuincenaIds: string[]
-  onDataChanged: () => void
+  datos: Carga | null
+  panel: React.ReactNode
   presupuestosTabla: Presupuesto[]; tablaLoading: boolean
   tablaCategoriaId: string; setTablaCategoriaId: (v: string) => void
   tablaClasificacion: string; setTablaClasificacion: (v: string) => void
@@ -1791,223 +1788,10 @@ interface PresupuestoTablaProps {
   setTraspasoOrigen: (p: Presupuesto | null) => void
 }
 
-interface TxSinPresupuestoPanelProps {
-  txSinPresupuesto: TxSinPresupuesto[]
-  setTxSinPresupuesto: React.Dispatch<React.SetStateAction<TxSinPresupuesto[]>>
-  presupuestos: Presupuesto[]
-  categorias: Categoria[]
-  // Refetch de los datos del padre (presupuestos/totales) tras asignar o
-  // crear una linea -- reemplaza por completo lo que este componente haya
-  // quitado de forma optimista de txSinPresupuesto.
-  onAssigned: () => void
-}
-
-// Lista de transacciones sin partida de presupuesto asignada, con acciones
-// para asignarlas a una linea existente o crear una nueva al vuelo.
-// Compartido entre las vistas Tarjetas y Tabla -- cada una le pasa sus
-// propios txSinPresupuesto/presupuestos ya acotados a la(s) quincena(s)
-// que tenga seleccionada(s).
-function TxSinPresupuestoPanel({ txSinPresupuesto, setTxSinPresupuesto, presupuestos, categorias, onAssigned }: TxSinPresupuestoPanelProps) {
-  const [openPopoverId, setOpenPopoverId] = useState<number | null>(null)
-  const [assigningTxId, setAssigningTxId] = useState<number | null>(null)
-  const [crearLineaForTxId, setCrearLineaForTxId] = useState<number | null>(null)
-  const [crearLineaForm, setCrearLineaForm] = useState({ descripcion: '', categoriaId: '', monto: '' })
-  const [creatingLinea, setCreatingLinea] = useState(false)
-
-  async function handleAsignar(txId: number, presupuestoId: number) {
-    setAssigningTxId(txId)
-    setOpenPopoverId(null)
-    try {
-      const res = await fetch(`/api/transacciones/${txId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ presupuestoId }),
-      })
-      if (res.ok) {
-        setTxSinPresupuesto(prev => prev.filter(t => t.id !== txId))
-        onAssigned()
-      }
-    } finally { setAssigningTxId(null) }
-  }
-
-  async function handleCrearYAsignar(tx: TxSinPresupuesto) {
-    if (!crearLineaForm.descripcion || !crearLineaForm.categoriaId || !crearLineaForm.monto) return
-    setCreatingLinea(true)
-    try {
-      // La linea nueva siempre va en la quincena de la propia transaccion --
-      // asi no hay ambiguedad ni con "Todas" ni con varias quincenas
-      // combinadas en la vista Tabla.
-      const presupRes = await fetch('/api/presupuestos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quincenaId: tx.quincenaId, descripcion: crearLineaForm.descripcion,
-          categoriaId: crearLineaForm.categoriaId,
-          montoPresupuestado: crearLineaForm.monto,
-          tipo: tx.tipo,
-        }),
-      })
-      if (!presupRes.ok) return
-      const newPresup = await presupRes.json()
-      const txRes = await fetch(`/api/transacciones/${tx.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ presupuestoId: newPresup.id }),
-      })
-      if (txRes.ok) {
-        setTxSinPresupuesto(prev => prev.filter(t => t.id !== tx.id))
-        setOpenPopoverId(null)
-        setCrearLineaForTxId(null)
-        onAssigned()
-      }
-    } finally { setCreatingLinea(false) }
-  }
-
-  if (txSinPresupuesto.length === 0) return null
-
-  return (
-    <div className="bg-amber-50 dark:bg-amber-950/20 rounded-2xl border border-amber-200 dark:border-amber-800/50 p-5">
-      <div className="flex items-center gap-2 mb-3">
-        <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
-        <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300">Movimientos sin presupuesto</h3>
-        <span className="ml-auto text-xs text-amber-600 dark:text-amber-500">{txSinPresupuesto.length} {txSinPresupuesto.length === 1 ? 'transacción' : 'transacciones'}</span>
-      </div>
-      <div className="border border-amber-200 dark:border-amber-800/40 rounded-xl overflow-visible bg-white dark:bg-slate-800/60">
-        {txSinPresupuesto.map((tx, idx) => {
-          const isOpen = openPopoverId === tx.id
-          const isAssigning = assigningTxId === tx.id
-          const showCrearForm = crearLineaForTxId === tx.id
-          // Una transaccion solo puede asignarse a una linea de su misma
-          // quincena (no tendria sentido cubrir un gasto de Q35 con una linea
-          // de Q36) y de su mismo tipo: un Ingreso no se mezcla con partidas
-          // de Gasto/Ahorro.
-          // GEMELO del panel de movimientos sin presupuesto en app/detalle/page.tsx:
-  // hay que cambiarlos juntos.
-  //
-  // Este panel ya ofrecia lineas de TODAS las categorias, filtrando solo por
-  // quincena y tipo. Ese es exactamente el comportamiento al que migro el resto
-  // del dashboard (ver lineasDe en transacciones/usePresupuestoLineas.ts): la
-  // categoria se muestra como etiqueta, el tipo si es una frontera dura.
-  const presupuestosDelTipo = presupuestos.filter(p => p.categoria.tipo === tx.tipo && p.quincenaId === tx.quincenaId)
-          const categoriasDisponibles = Array.from(
-            new Map([tx.categoria, ...categorias.filter(c => c.tipo === tx.tipo)].map(c => [c.id, c])).values()
-          ).sort((a, b) => a.nombre.localeCompare(b.nombre))
-          return (
-            <div key={tx.id}
-              className={`relative flex items-center justify-between gap-3 px-3 py-2.5 ${idx < txSinPresupuesto.length - 1 ? 'border-b border-amber-100 dark:border-amber-900/40' : ''}`}>
-              <div className="flex items-center gap-2 min-w-0">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${CAT_DOT[tx.categoria.nombre] ?? 'bg-slate-400'}`} />
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">{tx.descripcion}</p>
-                  <p className="text-[11px] text-slate-400 dark:text-slate-500">{tx.tipo} · {tx.categoria.nombre} · {new Date(tx.fecha).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', timeZone: 'UTC' })}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className={`text-xs font-semibold tabular-nums ${montoTipoColor(tx.tipo)}`}>{formatMXN(Number(tx.monto))}</span>
-                <div className="relative">
-                  <button
-                    onClick={() => { setOpenPopoverId(isOpen ? null : tx.id); setCrearLineaForTxId(null) }}
-                    disabled={isAssigning}
-                    className="w-6 h-6 rounded-full bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-700 dark:text-amber-400 flex items-center justify-center transition-colors disabled:opacity-50 cursor-pointer"
-                    aria-label="Asignar a línea de presupuesto"
-                  >
-                    {isAssigning ? <Loader2 size={10} className="animate-spin" /> : <Plus size={12} />}
-                  </button>
-                  {isOpen && (
-                    <>
-                      <div className="fixed inset-0 z-20" onClick={() => { setOpenPopoverId(null); setCrearLineaForTxId(null) }} aria-hidden />
-                      <div className="absolute right-0 bottom-full mb-1.5 w-64 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl z-30 overflow-hidden">
-                        {!showCrearForm ? (
-                          <>
-                            <div className="px-3 pt-2 pb-1 border-b border-slate-100 dark:border-slate-700">
-                              <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Asignar a:</p>
-                            </div>
-                            <div className="max-h-48 overflow-y-auto py-1">
-                              {presupuestosDelTipo.length > 0 ? presupuestosDelTipo.map(p => (
-                                <button key={p.id} onClick={() => handleAsignar(tx.id, p.id)}
-                                  className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-start justify-between gap-2 transition-colors cursor-pointer">
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">{p.descripcion}</p>
-                                    <p className="text-[11px] text-slate-400 dark:text-slate-500">{p.categoria.nombre}</p>
-                                  </div>
-                                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0 pt-0.5">{formatMXN(p.montoEfectivo)}</span>
-                                </button>
-                              )) : (
-                                <p className="px-3 py-2 text-xs text-slate-400 dark:text-slate-500">Sin líneas de {tx.tipo.toLowerCase()} en esta quincena</p>
-                              )}
-                            </div>
-                            <div className="border-t border-slate-100 dark:border-slate-700">
-                              <button
-                                onClick={() => { setCrearLineaForTxId(tx.id); setCrearLineaForm({ descripcion: tx.descripcion, categoriaId: tx.categoria.id.toString(), monto: tx.monto.toString() }) }}
-                                className="w-full text-left px-3 py-2 text-xs text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 flex items-center gap-1.5 transition-colors font-medium cursor-pointer">
-                                <Plus size={11} /> Crear nueva línea
-                              </button>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="p-3 space-y-2">
-                            <p className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Nueva línea de presupuesto</p>
-                            <div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">Descripción</p>
-                              <input type="text" value={crearLineaForm.descripcion}
-                                onChange={e => setCrearLineaForm(f => ({ ...f, descripcion: e.target.value }))}
-                                className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-400" />
-                            </div>
-                            <div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">Categoría</p>
-                              <select value={crearLineaForm.categoriaId}
-                                onChange={e => setCrearLineaForm(f => ({ ...f, categoriaId: e.target.value }))}
-                                className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-400">
-                                {categoriasDisponibles.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                              </select>
-                            </div>
-                            <div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">Presupuesto $</p>
-                              <input type="number" value={crearLineaForm.monto} min="0"
-                                onChange={e => setCrearLineaForm(f => ({ ...f, monto: e.target.value }))}
-                                className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-400" />
-                            </div>
-                            <div className="flex gap-2 pt-0.5">
-                              <button onClick={() => setCrearLineaForTxId(null)}
-                                className="flex-1 text-xs py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer">
-                                Cancelar
-                              </button>
-                              <button onClick={() => handleCrearYAsignar(tx)}
-                                disabled={creatingLinea || !crearLineaForm.descripcion || !crearLineaForm.monto}
-                                className="flex-1 text-xs py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-1 cursor-pointer">
-                                {creatingLinea && <Loader2 size={10} className="animate-spin" />}
-                                Crear y asignar
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-      {/* "Fuera de plan" solo tiene sentido para Gasto — mezclar Ingreso/Ahorro
-          en la misma suma daria un numero que no significa nada (son flujos
-          en sentido contrario). Los montos de cada tipo ya se ven arriba,
-          coloreados, en la lista. */}
-      <div className="mt-3 flex justify-between items-center">
-        <span className="text-xs text-amber-600 dark:text-amber-500">Gasto fuera de plan</span>
-        <span className="text-sm font-bold tabular-nums text-amber-900 dark:text-amber-100">
-          {formatMXN(txSinPresupuesto.filter(t => t.tipo === 'Gasto').reduce((s, t) => s + Number(t.monto), 0))}
-        </span>
-      </div>
-    </div>
-  )
-}
-
 function PresupuestoTabla({
   quincenas, categorias, today,
   tablaQuincenaId, setTablaQuincenaId, extraTablaQuincenaIds, onToggleExtraTablaQuincena,
-  onClearExtraTablaQuincenas, selectedTablaQuincenaIds, onDataChanged,
+  onClearExtraTablaQuincenas, selectedTablaQuincenaIds, datos, panel,
   presupuestosTabla, tablaLoading,
   tablaCategoriaId, setTablaCategoriaId, tablaClasificacion, setTablaClasificacion,
   tablaRecurrente, setTablaRecurrente, tablaEstado, setTablaEstado,
@@ -2143,23 +1927,8 @@ function PresupuestoTabla({
   // al cambiar de quincena el corte anterior deja de contar de inmediato, y una
   // respuesta lenta de la quincena vieja se descarta. Sin eso el cuadre podia
   // mezclar el corte de una quincena con las lineas de otra.
-  const [liquidezCargada, setLiquidezCargada] = useState<{ id: string; snap: (LiquidezMontos & { faltaPagar: number; fechaCorte: string | null }) | null } | null>(null)
-  useEffect(() => {
-    if (tablaQuincenaId === ALL_QUINCENAS) return
-    let cancelado = false
-    fetch(`/api/liquidez?quincenaId=${tablaQuincenaId}`)
-      .then(r => r.json())
-      .then(data => {
-        if (cancelado) return
-        const raw = Array.isArray(data) && data.length > 0 ? data[0] : null
-        setLiquidezCargada({ id: tablaQuincenaId, snap: raw ? { ...normalizeMontos(raw), faltaPagar: Number(raw.faltaPagar) || 0, fechaCorte: raw.fechaCorte ?? null } : null })
-      })
-      .catch(() => {
-        if (!cancelado) setLiquidezCargada({ id: tablaQuincenaId, snap: null })
-      })
-    return () => { cancelado = true }
-  }, [tablaQuincenaId])
-  const liquidezSnapshot = tablaQuincenaId !== ALL_QUINCENAS && liquidezCargada?.id === tablaQuincenaId ? liquidezCargada.snap : null
+  const actual = datos?.clave === selectedTablaQuincenaIds.join(',') ? datos : null
+  const liquidezSnapshot = actual?.snap ?? null
   const totalLiquidez = liquidezSnapshot ? sumLiquidez(liquidezSnapshot) : 0
 
   // Ingreso real total (asignado o no) y gasto sin presupuestar, agregados no
@@ -2169,26 +1938,7 @@ function PresupuestoTabla({
   // quincenas combinadas.
   // Mismo resguardo que Liquidez: el estado lleva la seleccion para la que se
   // cargo, y solo cuenta si coincide con la actual.
-  const totalesTxClave = tablaQuincenaId === ALL_QUINCENAS ? '' : selectedTablaQuincenaIds.join(',')
-  const [totalesTxCargados, setTotalesTxCargados] = useState<{ clave: string; totales: { ingreso: number; gasto: number } } | null>(null)
-  useEffect(() => {
-    if (!totalesTxClave) return
-    let cancelado = false
-    Promise.all(totalesTxClave.split(',').map(id => fetch(`/api/transacciones?quincenaId=${id}&limit=1`).then(r => r.json())))
-      .then(datas => {
-        if (cancelado) return
-        setTotalesTxCargados({
-          clave: totalesTxClave,
-          totales: datas.reduce((acc, data) => ({
-            ingreso: acc.ingreso + Number(data?.totales?.Ingreso ?? 0),
-            gasto: acc.gasto + Number(data?.totales?.Gasto ?? 0),
-          }), { ingreso: 0, gasto: 0 }),
-        })
-      })
-      .catch(() => {})
-    return () => { cancelado = true }
-  }, [totalesTxClave])
-  const totalesTx = totalesTxClave && totalesTxCargados?.clave === totalesTxClave ? totalesTxCargados.totales : null
+  const totalesTx = actual?.totales ?? null
   // Mismo "Libre / sin asignar" que el Inicio: el gasto sin linea sale de
   // restar al gasto total lo ya contado en lineas de Gasto, sin un segundo
   // fetch con asignado=no.
@@ -2206,24 +1956,6 @@ function PresupuestoTabla({
     ? calcularCuadre({ ingresosTotales: totalesTx.ingreso, gastoTotal: totalesTx.gasto, presupuestos: presupuestosTabla, liquidezTotal: totalLiquidez })
     : null
   const mostrarLibreCard = tablaQuincenaId !== ALL_QUINCENAS && libreSinAsignar != null && !conciliacion
-
-  // Movimientos sin partida asignada -- mismo panel que la vista Tarjetas,
-  // pero acotado a la(s) quincena(s) elegidas aqui. Oculto en modo "Todas":
-  // no tiene sentido triar una lista sin fondo de todo el historial.
-  const [txSinPresupuestoTabla, setTxSinPresupuestoTabla] = useState<TxSinPresupuesto[]>([])
-  const fetchTxSinPresupuestoTabla = useCallback(async () => {
-    if (tablaQuincenaId === ALL_QUINCENAS) { setTxSinPresupuestoTabla([]); return }
-    const porQuincena = await Promise.all(
-      selectedTablaQuincenaIds.map(id => fetch(`/api/transacciones?quincenaId=${id}&limit=500`).then(r => r.json()))
-    )
-    const transacciones: Array<TxSinPresupuesto & { presupuestoId: number | null }> =
-      porQuincena.flatMap(json => json.data ?? [])
-    setTxSinPresupuestoTabla(transacciones.filter(t => t.presupuestoId == null))
-  }, [tablaQuincenaId, selectedTablaQuincenaIds])
-  useEffect(() => {
-    const timer = window.setTimeout(() => { void fetchTxSinPresupuestoTabla() }, 0)
-    return () => window.clearTimeout(timer)
-  }, [fetchTxSinPresupuestoTabla])
 
   return (
     <div className="space-y-4">
@@ -2323,13 +2055,7 @@ function PresupuestoTabla({
 
       <CuadraTuDinero variant="full" cuadre={conciliacion} fechaCorte={liquidezSnapshot?.fechaCorte ?? null} />
 
-      {tablaQuincenaId !== ALL_QUINCENAS && (
-        <TxSinPresupuestoPanel
-          txSinPresupuesto={txSinPresupuestoTabla} setTxSinPresupuesto={setTxSinPresupuestoTabla}
-          presupuestos={presupuestosTabla} categorias={categorias}
-          onAssigned={() => { onDataChanged(); fetchTxSinPresupuestoTabla() }}
-        />
-      )}
+      {panel}
 
       <div className={tablaExpandida
         ? 'fixed inset-0 z-40 flex flex-col bg-white dark:bg-slate-800 overflow-hidden'
