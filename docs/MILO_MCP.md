@@ -1,4 +1,4 @@
-# Milo MCP - fase 1: consulta directa
+# Milo MCP - consultas y registro de gastos
 
 Un nuevo canal para el agente financiero existente de Milo. No crea otra base,
 otro agente, ni una copia de las reglas financieras. Se monta en el servicio bot
@@ -60,8 +60,7 @@ El audience del token debe incluir exactamente MILO_MCP_RESOURCE_URL. El
 servidor comprueba firma, issuer, audience, expiration, subject y scope en
 cada solicitud y anuncia metadata de recurso protegido. El nombre del
 propietario se fija en el servidor, no en argumentos del modelo. El token
-interno MILO_SERVICE_TOKEN no es una credencial MCP. No se expone ninguna
-ruta de confirmacion ni de escritura. No hay credenciales de base en ChatGPT.
+interno MILO_SERVICE_TOKEN no es una credencial MCP. Solo se expone el alta de gastos con permiso adicional. No hay credenciales de base en ChatGPT.
 
 Se aceptan peticiones de servidor sin Origin o del origen propio; no se
 habilita CORS abierto. Hay un limite de 60 solicitudes MCP autenticadas por
@@ -83,10 +82,10 @@ el intercambio, en ChatGPT web:
 2. Nombre: Milo. URL: la misma que MILO_MCP_RESOURCE_URL. Auth: OAuth.
 3. Configurar el cliente OAuth del proveedor si el flujo lo requiere.
 4. Autorizar con la cuenta cuyo subject fue fijado en Render. Revisar las
-   ocho herramientas descubiertas; todas deben ser solo lectura.
+   ocho herramientas de consulta y dos de gastos.
 5. Instalar el plugin y probar en una conversacion nueva: "Preguntale a Milo
    cuanto queda de la quincena actual". Verificar que la cifra coincida con
-   el dashboard y conserve la fecha de corte y que un intento de registrar
+   el dashboard y conserve la fecha de corte y que con solo milo:read intentar registrar
    un gasto no cree movimientos ni propuestas.
 
 Documentacion oficial:
@@ -122,5 +121,18 @@ Rollback: quitar o poner en false MILO_MCP_ENABLED en Render y reiniciar el
 servicio. No hay cambios de schema que revertir. Revocar los permisos del
 cliente OAuth en el proveedor si se desinstala el plugin.
 
-La fase 2 de escritura se disena por separado para reutilizar las propuestas,
-confirmaciones y audit_log; ninguna escritura esta en esta version.
+## Registro de gastos
+
+Autorizar milo:expenses:create en Auth0 para el usuario delegado del cliente
+de ChatGPT. Tras desplegar dashboard y bot, actualizar las herramientas del
+complemento y volver a autorizar con milo:read y milo:expenses:create.
+Los tokens de lectura existentes no pueden escribir.
+
+preparar_gasto recibe monto MXN, descripcion, categoria y opcionalmente fecha,
+cuenta, linea, metodoPago y estatus. Solo guarda la propuesta por 30 minutos.
+confirmar_gasto requiere la referencia, monto, descripcion y CONFIRMAR.
+Configurar ChatGPT para pedir aprobación al ejecutar confirmar_gasto. El servidor
+comprueba la propuesta pero no puede comprobar quién escribió un turno de chat.
+Una propuesta nueva tiene otra referencia. Ante incertidumbre repetir solo la
+confirmación original. El dashboard serializa los envíos de esa referencia y
+registra la fuente mcp:<id de propuesta> y auditoría mcp. Sin cambios de esquema.

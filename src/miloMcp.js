@@ -1,5 +1,5 @@
-// Canal MCP de solo consulta. No usa el token interno del dashboard, no acepta
-// un chatId ni un usuario del modelo, y no habilita ninguna accion de escritura.
+// Las consultas no pueden ejecutar acciones. El alta de gastos exige permiso propio.
+const { registerExpenses, WRITE } = require('./miloMcpGastos')
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js')
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js')
 const { z } = require('zod')
@@ -54,7 +54,7 @@ function createTokenVerifier(config, { keySet } = {}) {
     if (payload.sub !== config.subject) return { ok: false, reason: 'forbidden' }
     const scopes = typeof payload.scope === 'string' ? payload.scope.split(/\s+/) : []
     if (!scopes.includes(SCOPE)) return { ok: false, reason: 'scope' }
-    return { ok: true }
+    return { ok: true, canCreateExpense: scopes.includes(WRITE) }
   }
 }
 
@@ -86,8 +86,8 @@ function dataResult(result) {
 
 // Todas las herramientas estan fijadas en codigo, nunca se permite que el
 // cliente elija un nombre arbitrario para executeTool. El contexto es vacio.
-function createServer({ financeAgent, executeReadTool, sender, agentGate }) {
-  const server = new McpServer({ name: 'milo', version: '1.0.0' })
+function createServer({ financeAgent, executeReadTool, sender, agentGate, owner, metadataUrl, allowed, expenseDeps }) {
+  const server = new McpServer({ name: 'milo', version: '1.1.0' })
   const config = (title, description, inputSchema) => ({
     title, description, inputSchema, annotations,
     _meta: { securitySchemes },
@@ -141,6 +141,7 @@ function createServer({ financeAgent, executeReadTool, sender, agentGate }) {
   }, 'get_upcoming_payments')
   read('consultar_creditos', 'Creditos activos', 'Creditos y pagos pendientes registrados en Milo; saldo principal estimado, no saldo bancario.', {}, 'list_credits')
   read('consultar_ahorros', 'Ahorros y metas', 'Apartados activos de ahorro, metas, saldo y avance de acuerdo con los movimientos registrados.', {}, 'list_savings')
+  registerExpenses(server, { owner, sender, allowed, expenseDeps, fail, dataResult, readScope: SCOPE })
   return server
 }
 
@@ -162,7 +163,7 @@ function mount(app, deps, env = process.env, options = {}) {
   let windowStart = Date.now(), count = 0
   const metadata = {
     resource: config.resource, authorization_servers: [config.issuer],
-    scopes_supported: [SCOPE], bearer_methods_supported: ['header'],
+    scopes_supported: [SCOPE, WRITE], bearer_methods_supported: ['header'],
   }
   app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (_req, res) => {
     res.json(metadata)
@@ -189,7 +190,8 @@ function mount(app, deps, env = process.env, options = {}) {
 
     // Transport sin estado: servidor de protocolo nuevo por cada POST. La
     // sesion de ChatGPT no se usa como identidad ni como memoria de Milo.
-    const server = createServer({ ...deps, sender: config.sender, agentGate })
+    const server = createServer({ ...deps, sender: config.sender, agentGate,
+      metadataUrl: config.metadataUrl, owner: config.issuer + '|' + config.subject, allowed: auth.canCreateExpense === true })
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, enableJsonResponse: true,
     })
@@ -204,7 +206,7 @@ function mount(app, deps, env = process.env, options = {}) {
       if (res.writableEnded) close()
     }
   })
-  console.log('MILO_MCP_ENABLED: solo consulta')
+  console.log('MILO_MCP_ENABLED: consultas y gastos con permiso separado')
   return true
 }
 
