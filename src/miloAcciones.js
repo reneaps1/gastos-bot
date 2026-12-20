@@ -317,6 +317,9 @@ const TIPOS = {
       const cat = await resolverCategoria(args.category)
       if (!cat.ok) return cat
       const categoria = cat.valor
+      if (ctx.canal === 'mcp' && categoria.tipo !== 'Gasto') {
+        return { ok: false, error: 'El permiso de Milo MCP solo permite gastos.' }
+      }
 
       const fecha = args.date ? parseFecha(args.date) : fechaMexico()
       if (!fecha) return { ok: false, error: `No entendí la fecha "${args.date}". Usa YYYY-MM-DD, hoy o ayer.` }
@@ -375,7 +378,7 @@ const TIPOS = {
         return { ok: false, error: `direction y savingsBucket son solo para la categoría de Ahorro; ${categoria.nombre} es de ${categoria.tipo}.` }
       }
 
-      const estatus = args.status === 'Pendiente' ? 'Pendiente' : 'Pagado'
+      const estatus = (ctx.canal === 'mcp' && destino?.credito) || args.status === 'Pendiente' ? 'Pendiente' : 'Pagado'
       const userId = usuario?.id ?? ctx.userId ?? null
       const payload = {
         fecha,
@@ -402,6 +405,11 @@ const TIPOS = {
       if (destino?.cuenta) renglones.push(`• ${categoria.tipo === 'Ingreso' ? 'Llega a' : 'Sale de'}: ${destino.cuenta.nombre}`)
       if (destino?.credito) renglones.push(`• Con tarjeta: ${destino.credito.nombre} (queda Pendiente hasta que la pagues)`)
       if (linea) renglones.push(`• Línea: ${linea.descripcion}`)
+      if (ctx.canal === 'mcp') {
+        if (!destino) renglones.push('• Sin cuenta')
+        if (!linea) renglones.push('• Sin línea de presupuesto')
+        renglones.push('• Titular: ' + ctx.solicitante)
+      }
       if (usuario) renglones.push(`• Persona: ${usuario.nombre}`)
       if (apartado) renglones.push(`• Apartado: ${apartado.nombre}`)
       return { ok: true, payload, resumen: renglones.join('\n') }
@@ -427,7 +435,7 @@ const TIPOS = {
 
     async ejecutar(payload, ctx) {
       const creada = await dashboardApi.llamar('POST', '/api/transacciones', {
-        body: { ...payload, source: ctx.canal === 'web' ? 'web-milo' : 'telegram' },
+        body: { ...payload, source: ctx.canal === 'mcp' ? 'mcp:' + ctx.accionId : ctx.canal === 'web' ? 'web-milo' : 'telegram' },
         actor: ctx.actor,
         userId: ctx.userId,
       })
@@ -992,6 +1000,10 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
 
   let fila = await prisma.miloAccion.findUnique({ where: { id } })
   if (!fila || fila.chatId !== String(chatId)) return { ok: false, texto: 'Esa acción no existe.' }
+  if (fila.chatId.startsWith('mcp:') || canal === 'mcp') {
+    if (canal !== 'mcp' || !fila.chatId.startsWith('mcp:') || fila.tipo !== 'transaccion.registrar' ||
+        fila.payload?.tipo !== 'Gasto' || fila.userId !== userId) return { ok: false, texto: 'Acción no permitida.' }
+  }
   if (!puedeConfirmar(fila, quien)) {
     return { ok: false, texto: `Solo ${fila.solicitante || 'quien lo pidió'} puede confirmar este cambio.`, reintentable: true, soloAutor: true }
   }
@@ -1016,14 +1028,14 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
   const def = TIPOS[fila.tipo]
   const payload = sinMetadatos(fila.payload)
   // Quien TOCO el boton, no quien lo pidio: en un grupo pueden ser distintos.
-  const ctx = { actor, userId: userId ?? fila.userId ?? null, canal }
+  const ctx = { actor, userId: userId ?? fila.userId ?? null, canal, accionId: id }
 
   let salida
   try {
     if (!def) throw new Error(`Acción desconocida: ${fila.tipo}`)
     // Un reintento primero revisa si el intento anterior SI se guardo (el
     // dashboard tardo en contestar, el bot se reinicio): no se duplica.
-    if (reintento && typeof def.yaAplicada === 'function') salida = await def.yaAplicada(payload, fila)
+    if (reintento && canal !== 'mcp' && typeof def.yaAplicada === 'function') salida = await def.yaAplicada(payload, fila)
     if (!salida) salida = await def.ejecutar(payload, ctx)
   } catch (error) {
     console.error(`MILO_ACCION_FALLIDA: id=${id} tipo=${fila.tipo}: ${error.message}`)

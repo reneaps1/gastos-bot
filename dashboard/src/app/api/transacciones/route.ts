@@ -267,7 +267,22 @@ export async function POST(request: Request) {
     }
 
     const origen = await origenDeLaPeticion()
+    // Una referencia por propuesta. El bloqueo y la inserción comparten transacción.
+    const esMcp = origen.source === 'mcp'
+    if (esMcp && (tipoResuelto !== 'Gasto' || categoria.tipo !== 'Gasto' || !categoria.activo ||
+        !origen.userId || Number(userId) !== origen.userId || typeof source !== 'string' || !/^mcp:[1-9]\d{0,9}$/.test(source))) {
+      return NextResponse.json({ error: 'Gasto MCP inválido' }, { status: 400 })
+    }
+    if (!esMcp && String(source).startsWith('mcp:')) {
+      return NextResponse.json({ error: 'Origen reservado' }, { status: 400 })
+    }
     const transaccion = await prisma.$transaction(async (tx) => {
+      if (esMcp) {
+        const accionId = Number(source.slice(4))
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(48622, ${accionId}::int)`
+        const previa = await tx.transaccion.findFirst({ where: { source } })
+        if (previa) return previa
+      }
       const created = await tx.transaccion.create({
         data: {
           fecha: new Date(fecha),

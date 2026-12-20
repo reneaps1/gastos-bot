@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const { WRITE } = require('../src/miloMcpGastos')
 const express = require('express')
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
@@ -30,7 +31,35 @@ async function main() {
   let fakeReply = { reply: 'Milo: consulta de prueba', acciones: [] }
   const app = express()
   app.use(express.json())
+  let fila, movement, writes = 0
+  const db = {
+    user: { findFirst: async () => ({ id: 3 }) },
+    categoria: { findMany: async () => ['Gasto','Ingreso','Ahorro'].map((tipo,i)=>({ id:i+1, nombre: i ? tipo : 'Hogar', tipo })) },
+    quincena: { findFirst: async () => ({ id: 4, codigo: 'Q4' }) },
+    miloAccion: {
+      create: async ({data}) => (fila = { ...data, id: 5, estado: 'pendiente' }),
+      findUnique: async () => fila,
+      updateMany: async ({where,data}) => {
+        if (!where.estado.in.includes(fila.estado) || fila.expiraEn <= new Date()) return {count:0}
+        Object.assign(fila,data)
+        return {count:1}
+      },
+      update: async ({data}) => Object.assign(fila,data),
+    },
+    transaccion: { findFirst: async ({where}) => movement?.source === where.source ? movement : null },
+  }
+  const dashboard = { estaDespierto: async () => true, llamar: async (method,path,{body}) => {
+    assert.equal(method, 'POST')
+    assert.equal(path, '/api/transacciones')
+    writes++
+    return (movement = { ...body, id: 99 })
+  } }
+  for (const [path, exports] of [['../src/lib/prisma', db], ['../src/dashboardApi', dashboard]]) {
+    const id = require.resolve(path)
+    require.cache[id] = { id, filename:id, loaded:true, exports }
+  }
   const deps = {
+    expenseDeps: { db, actions: require('../src/miloAcciones') },
     financeAgent: { async answer(pregunta, opts) {
       calls.push({ pregunta, opts })
       return fakeReply
@@ -59,7 +88,7 @@ async function main() {
     const meta = await fetch(base + '/.well-known/oauth-protected-resource/mcp')
     assert.equal(meta.status, 200)
     assert.deepEqual(await meta.json(), { resource: parsed.resource, authorization_servers: [parsed.issuer],
-      scopes_supported: [SCOPE], bearer_methods_supported: ['header'] })
+      scopes_supported: [SCOPE, WRITE], bearer_methods_supported: ['header'] })
     const missing = await post()
     assert.equal(missing.status, 401)
     assert.match(missing.headers.get('www-authenticate'), /resource_metadata=.*milo:read/)
@@ -77,10 +106,45 @@ async function main() {
       requestInit: { headers: { Authorization: `Bearer ${token}` } },
     }))
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 8)
-    assert.ok(tools.every(t => t.annotations.readOnlyHint && !t.annotations.destructiveHint))
-    assert.ok(tools.every(t => t._meta.securitySchemes[0].scopes.includes(SCOPE)))
-    assert.ok(!tools.some(t => /registrar|editar|borrar|confirmar/.test(t.name)))
+    assert.equal(tools.length, 10)
+    const writable = tools.filter(t => !t.annotations.readOnlyHint)
+    assert.deepEqual(writable.map(t=>t.name).sort(), ['confirmar_gasto','preparar_gasto'])
+    assert.ok(writable.every(t=>t._meta.securitySchemes[0].scopes.includes(WRITE)))
+    const expense = { name:'preparar_gasto', arguments:{ monto: 35.50, descripcion:'Jabón', categoria:'Hogar' } }
+    const denied = await client.callTool(expense)
+    assert.equal(denied.isError,true)
+    assert.match(denied._meta['mcp/www_authenticate'][0], /insufficient_scope.*error_description/)
+    assert.equal(fila, undefined)
+    const writer = new Client({name:'expense-test',version:'1.0'})
+    const jwt = await makeToken({ scope: SCOPE + ' ' + WRITE })
+    await writer.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'), {
+      requestInit: {headers:{Authorization:'Bearer '+jwt}},
+    }))
+    try {
+      for (const bad of [{monto:-1},{monto:1.234},{categoria:'Ingreso'},{categoria:'Ahorro'}]) {
+        assert.equal((await writer.callTool({...expense,arguments:{...expense.arguments,...bad}})).isError,true)
+      }
+      assert.equal(fila,undefined)
+      const preview = await writer.callTool(expense)
+      assert.equal(preview.structuredContent.datos.registrado,false)
+      assert.equal(writes,0)
+      const args = { monto:35.5, descripcion:expense.arguments.descripcion, referencia:preview.structuredContent.datos.referencia, confirmacion:'CONFIRMAR' }
+      const confirm = { name:'confirmar_gasto', arguments:args }
+      assert.equal((await client.callTool(confirm)).isError,true)
+      assert.equal((await writer.callTool({...confirm,arguments:{...args,monto:99}})).isError,true)
+      assert.equal((await writer.callTool({...confirm,arguments:{...args,referencia:'5.'+'a'.repeat(20)}})).isError,true)
+      assert.equal((await writer.callTool({...confirm,arguments:{...args,confirmacion:undefined}})).isError,true)
+      assert.equal(writes,0)
+      for (let i=0;i<2;i++) {
+        const result = await writer.callTool(confirm)
+        assert.equal(result.structuredContent?.datos.transaccionId,99,JSON.stringify(result.content))
+      }
+      assert.equal(writes,1)
+      assert.equal(movement.source,'mcp:5')
+      assert.equal(movement.userId,3)
+      assert.equal(movement.tipo,'Gasto')
+      assert.equal(movement.monto,35.5)
+    } finally { await writer.close() }
     const question = await client.callTool({ name: 'consultar_milo', arguments: { pregunta: 'Cuanto queda?' } })
     assert.equal(question.content[0].text, 'Milo: consulta de prueba')
     assert.equal(calls[0].opts.senderName, 'Rene')
@@ -117,8 +181,8 @@ async function main() {
     const unexpected = await client.callTool({ name: 'consultar_milo', arguments: { pregunta: 'Registra un gasto' } })
     assert.equal(unexpected.isError, true)
     // Repeated requests over fresh stateless SDK transports work.
-    assert.equal((await client.listTools()).tools.length, 8)
-    console.log('Milo MCP: metadata, JWT, permisos, transporte real SDK, herramientas y bloqueo de escritura OK')
+    assert.equal((await client.listTools()).tools.length, 10)
+    console.log('Milo MCP: metadata, JWT, permisos, transporte real SDK, consulta y registro confirmado OK')
   } finally {
     await client.close()
     await new Promise(resolve => http.close(resolve))

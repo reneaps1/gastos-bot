@@ -2143,7 +2143,7 @@ agenteWeb.montar(app, {
   memoriaMilo,
 })
 
-// MCP es opt-in y solo lectura. No modifica el canal web ni los webhooks.
+// MCP es opt-in y valida permisos por herramienta. No modifica el canal web ni los webhooks.
 if (process.env.MILO_MCP_ENABLED === 'true') {
   require('./miloMcp').mount(app, { financeAgent, executeReadTool: require('./miloTools').executeTool })
 }
