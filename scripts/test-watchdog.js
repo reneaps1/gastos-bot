@@ -36,6 +36,16 @@ const a = evaluate(SANO)
 check('ok = true', a.ok === true, JSON.stringify(codigos(a)))
 check('sin problemas', a.problems.length === 0, JSON.stringify(a.problems))
 check('sin reparacion pendiente', a.heal === null, JSON.stringify(a.heal))
+const one = { ...SANO, webhookInfo: { url: URL_OK, pending_update_count: 1 } }
+check('una entrega en curso no alarma', evaluate(one).ok)
+check('una cola pequeña sostenida alerta', hasErrors(evaluate({ ...one, persistentQueue:true }).problems))
+check('la cola vacía queda sana', evaluate({ ...SANO, persistentQueue:true }).ok)
+
+const { current } = require('../src/telegramBootstrap')
+const done = { migration_name:'uno', finished_at:new Date(), rolled_back_at:null }
+check('arranque rápido solo con migraciones completas', current(['uno'], [done]))
+check('migración pendiente requiere CLI', !current(['uno','dos'], [done]))
+check('fallo sin resolver requiere CLI', !current(['uno'], [done,{...done,finished_at:null}]))
 
 console.log('\n=== B: webhook apuntando a otro lado se detecta y se repara ===')
 const b = evaluate({ ...SANO, webhookInfo: { url: 'https://otro.onrender.com/telegram/webhook', pending_update_count: 0 } })

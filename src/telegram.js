@@ -159,11 +159,23 @@ async function getWebhookInfo() {
 }
 
 async function postSendMessage(payload) {
-  return axios.post(
+  const send = () => axios.post(
     `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`,
     payload,
-    { headers: { 'Content-Type': 'application/json' } },
+    { headers: { 'Content-Type': 'application/json' }, timeout: 15000 },
   )
+  try {
+    return await send()
+  } catch (error) {
+    // Reintentar solo rechazos explícitos o fallas previas a conectar.
+    // Un timeout de lectura puede significar que ya se entregó la respuesta.
+    const retry = error.response?.data?.parameters?.retry_after
+    const limited = error.response?.status === 429 && Number.isInteger(retry) && retry > 0 && retry <= 30
+    if (!limited && !['EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH'].includes(error.code)) throw error
+    console.warn('TELEGRAM_SEND_RETRY', limited ? 429 : error.code)
+    await new Promise(resolve => setTimeout(resolve, limited ? retry * 1000 : 1000))
+    return send()
+  }
 }
 
 function isMarkdownParseError(error) {
