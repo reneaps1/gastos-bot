@@ -46,7 +46,7 @@ async function main() {
       },
       update: async ({data}) => Object.assign(fila,data),
     },
-    transaccion: { findFirst: async ({where}) => movement?.source === where.source ? movement : null },
+    transaccion: { findMany: async () => [], findFirst: async ({where}) => movement?.source === where.source ? movement : null },
   }
   const dashboard = { estaDespierto: async () => true, llamar: async (method,path,{body}) => {
     assert.equal(method, 'POST')
@@ -106,7 +106,7 @@ async function main() {
       requestInit: { headers: { Authorization: `Bearer ${token}` } },
     }))
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 10)
+    assert.equal(tools.length, 11)
     const writable = tools.filter(t => !t.annotations.readOnlyHint)
     assert.deepEqual(writable.map(t=>t.name).sort(), ['confirmar_gasto','preparar_gasto'])
     assert.ok(writable.every(t=>t._meta.securitySchemes[0].scopes.includes(WRITE)))
@@ -133,6 +133,9 @@ async function main() {
       assert.equal(preview.structuredContent.datos.registrado,false)
       assert.equal(writes,0)
       const args = { monto:35.5, descripcion:expense.arguments.descripcion, referencia:preview.structuredContent.datos.referencia, confirmacion:'CONFIRMAR' }
+      const status = { name:'estado_gasto', arguments:{ referencia: args.referencia } }
+      assert.equal((await client.callTool(status)).structuredContent.datos.estado,'pendiente')
+      assert.equal((await client.callTool({...status,arguments:{referencia:'5.'+'b'.repeat(20)}})).isError,true)
       const confirm = { name:'confirmar_gasto', arguments:args }
       assert.equal((await client.callTool(confirm)).isError,true)
       assert.equal((await writer.callTool({...confirm,arguments:{...args,monto:99}})).isError,true)
@@ -147,7 +150,29 @@ async function main() {
       assert.equal(movement.source,'mcp:5')
       assert.equal(movement.userId,3)
       assert.equal(movement.tipo,'Gasto')
+      fila.estado = 'fallida'
+      assert.equal((await client.callTool(status)).structuredContent.datos.transaccionId,99)
+      assert.equal((await writer.callTool(confirm)).structuredContent.datos.recuperado,true)
+      assert.equal(writes,1)
+      fila.estado = 'ejecutada'
       assert.equal(movement.monto,35.5)
+      movement = null
+      assert.equal((await client.callTool(status)).structuredContent.datos.estado,'revisar')
+      assert.equal((await writer.callTool(confirm)).isError,true)
+      assert.equal(writes,1)
+      const existing = { id:80, userId:3, monto:35.5, descripcion:'Jabón', source:'telegram' }
+      db.transaccion.findMany = async()=>[existing]
+      const savedLookup = db.transaccion.findFirst
+      db.transaccion.findFirst = async({where})=>where.id===80 ? existing : null
+      const match = await writer.callTool(expense)
+      assert.equal(match.structuredContent.datos.coincidencias[0].vinculable,true)
+      const reference = match.structuredContent.datos.referencia
+      const link = { ...confirm,arguments:{...args,referencia:reference,vincularFolio:80} }
+      assert.equal((await writer.callTool(link)).structuredContent.datos.vinculado,true)
+      assert.equal((await writer.callTool(link)).structuredContent.datos.transaccionId,80)
+      assert.equal((await client.callTool({...status,arguments:{referencia:reference}})).structuredContent.datos.transaccionId,80)
+      assert.equal(writes,1)
+      db.transaccion.findFirst = savedLookup
     } finally { await writer.close() }
     const question = await client.callTool({ name: 'consultar_milo', arguments: { pregunta: 'Cuanto queda?' } })
     assert.equal(question.content[0].text, 'Milo: consulta de prueba')
@@ -184,8 +209,98 @@ async function main() {
     fakeReply = { reply: 'propuesta', acciones: ['unexpected'] }
     const unexpected = await client.callTool({ name: 'consultar_milo', arguments: { pregunta: 'Registra un gasto' } })
     assert.equal(unexpected.isError, true)
+    // Prueba completa de revisión con transporte real y persistencia simulada.
+    db.cuenta = { findMany:async()=>[{id:7,nombre:'BBVA'},{id:8,nombre:'Nu'}] }
+    let proof = null
+    db.auditLog = {findFirst:async()=>proof}
+    const originalToken = process.env.MILO_SERVICE_TOKEN
+    process.env.MILO_SERVICE_TOKEN = 'test-approval'
+    const income = { name:'proponer_ingreso', arguments:{categoria:'Ingreso',cuenta:'BBVA',monto:50,descripcion:'Venta'} }
+    for (const readOnly of [true,false]) {
+      const app2 = express()
+      app2.use(express.json())
+      mount(app2, deps, {...config,MILO_MCP_REVIEW_ENABLED:'true',MILO_MCP_READ_ONLY:String(readOnly)}, {verify})
+      const listener = app2.listen(0,'127.0.0.1')
+      await new Promise(done=>listener.once('listening',done))
+      const url = 'http://127.0.0.1:'+listener.address().port
+      const withClient = async (scope,run)=>{
+        const c = new Client({name:'test',version:'1'})
+        const jwt = await makeToken({scope})
+        try {
+          await c.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+jwt}}}))
+          await run(c)
+        } finally {await c.close()}
+      }
+      const approve = (userId=3,auth='test-approval')=>fetch(url+'/agente/web/revision',{
+        method:'POST', headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},
+        body:JSON.stringify({id:5,userId,decision:'confirmar'}),
+      })
+      try {
+        await withClient(SCOPE+' '+WRITE,async c=>{
+          assert.equal((await c.callTool(income)).isError,true)
+          if (readOnly) assert.equal((await c.callTool(expense)).isError,true)
+        })
+        await withClient(SCOPE+' milo:income:create milo:transactions:edit',async c=>{
+          const {tools} = await c.listTools()
+          assert.equal(tools.length,18)
+          const proposal = await c.callTool(income)
+          if (readOnly) {
+            assert.equal(proposal.isError,true)
+            assert.equal((await approve()).status,403)
+            return
+          }
+          assert.equal(proposal.structuredContent?.datos.propuesta,5,JSON.stringify(proposal.content))
+          assert.equal(fila.payload.tipo,'Ingreso')
+          assert.equal(writes,1)
+          assert.equal((await approve(3,'wrong')).status,401)
+          assert.equal((await approve(9)).status,403)
+          assert.equal((await approve()).status,403)
+          assert.equal((await deps.expenseDeps.actions.confirmar({accionId:5,chatId:fila.chatId,canal:'web',userId:3})).ok,false)
+          proof = {operacion:'CONFIRMAR'}
+          assert.equal((await (await approve()).json()).ok,true)
+          assert.equal(movement.source,'rev:5')
+          assert.equal(movement._revision,undefined)
+          assert.equal((await (await approve()).json()).ok,false)
+          assert.equal(writes,2)
+          assert.equal((await c.callTool({...income,arguments:{...income.arguments,categoria:'Hogar'}})).isError,true)
+          for (const denied of [
+            {name:'proponer_traspaso',arguments:{origen:'A',destino:'B',monto:20,quincena:'Q4'}},
+            {name:'proponer_corte',arguments:{saldos:[{cuenta:'BBVA',monto:20}]}},
+            {name:'proponer_abono',arguments:{acreedor:'Banco',monto:20,cuenta:'BBVA'}},
+            {name:'proponer_inicio_quincena',arguments:{quincena:'Q4'}},
+          ]) {
+            const rejected = await c.callTool(denied)
+            assert.match(rejected._meta['mcp/www_authenticate'][0], /insufficient_scope/)
+          }
+          const edit = {name:'proponer_edicion',arguments:{movimiento:99,cuenta:'Nu'}}
+          const saved = {...movement,fecha:new Date(movement.fecha),cuenta:{nombre:'BBVA'},categoria:{tipo:'Ingreso'}}
+          db.transaccion.findUnique = async()=>({...saved,userId:4})
+          assert.equal((await c.callTool(edit)).isError,true)
+          db.transaccion.findUnique = async()=>saved
+          assert.equal((await c.callTool(edit)).structuredContent.datos.propuesta,5)
+          saved.monto++
+          assert.equal((await (await approve()).json()).ok,false,'rechazar edición obsoleta')
+          saved.monto--
+          dashboard.llamar = async (method,path,{body})=>{
+            assert.equal(method,'PUT')
+            assert.equal(body.revisionId,5)
+            saved.cuentaId = body.cuentaId
+            return saved
+          }
+          await c.callTool(edit)
+          assert.equal((await (await approve()).json()).ok,true)
+          assert.equal(saved.cuentaId,8)
+          const inverse = await c.callTool({name:'proponer_deshacer_edicion',arguments:{propuesta:5}})
+          assert.equal(inverse.structuredContent?.datos.propuesta,5,JSON.stringify(inverse.content))
+          assert.equal((await (await approve()).json()).ok,true)
+          assert.equal(saved.cuentaId,7)
+        })
+      } finally { await new Promise(done=>listener.close(done)) }
+    }
+    if (originalToken===undefined) delete process.env.MILO_SERVICE_TOKEN
+    else process.env.MILO_SERVICE_TOKEN=originalToken
     // Repeated requests over fresh stateless SDK transports work.
-    assert.equal((await client.listTools()).tools.length, 10)
+    assert.equal((await client.listTools()).tools.length, 11)
     console.log('Milo MCP: metadata, JWT, permisos, transporte real SDK, consulta y registro confirmado OK')
   } finally {
     await client.close()

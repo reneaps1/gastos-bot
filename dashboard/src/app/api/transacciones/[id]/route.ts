@@ -138,6 +138,20 @@ export async function PUT(
       return NextResponse.json({ error: 'Transacción not found' }, { status: 404 })
     }
     const origen = await origenDeLaPeticion()
+    if (origen.source === 'mcp') return NextResponse.json({error:'Permiso insuficiente'},{status:403})
+    let esperado: Record<string,unknown> | undefined
+    if (origen.source === 'mcp-revision') {
+      if (!origen.userId || !Number.isSafeInteger(body.revisionId)) return NextResponse.json({error:'Revisión inválida'},{status:403})
+      const row = await prisma.miloAccion.findFirst({where:{id:body.revisionId,userId:origen.userId,
+        estado:'ejecutando',tipo:'transaccion.editar',chatId:{startsWith:'rev:'}}})
+      const p = row?.payload as {id:number,cambios:Record<string,unknown>,huella:Record<string,unknown>} | undefined
+      if (!p || p.id!==id || !p.huella || Object.keys(body).some(k=> k!=='revisionId' &&
+          (!['fecha','quincenaId','cuentaId','presupuestoId'].includes(k) || body[k]!==p.cambios[k])) ||
+          Object.keys(p.cambios).some(k=>body[k]!==p.cambios[k])) {
+        return NextResponse.json({error:'La edición no coincide.'},{status:403})
+      }
+      esperado = p.huella
+    }
 
     // De donde salio el dinero: una cuenta o una tarjeta, nunca las dos (ver
     // @/lib/validar-cuenta-movimiento). Elegir una suelta la otra.
@@ -174,6 +188,14 @@ export async function PUT(
     // El cambio y su bitacora van en la misma transaccion de base: un cambio
     // financiero sin rastro es justo lo que audit_log existe para evitar.
     const transaccion = await prisma.$transaction(async tx => {
+      if (esperado) {
+        await tx.$queryRaw`SELECT id FROM transacciones WHERE id = ${id}::int FOR UPDATE`
+        const actual = await tx.transaccion.findUnique({where:{id}})
+        if (!actual || actual.userId !== origen.userId || Object.entries(esperado).some(([k,v]) => {
+          const valor = actual[k as keyof typeof actual]
+          return (k==='monto' ? Number(valor) : valor instanceof Date ? valor.toISOString().slice(0,10) : valor) !== v
+        })) throw new Error('El movimiento cambió durante la revisión.')
+      }
       const actualizada = await tx.transaccion.update({
         where: { id },
         data: {

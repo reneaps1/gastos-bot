@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Search, X, ArrowUpRight, ArrowDownRight, Wallet, Calendar, User, CreditCard, StickyNote, Check, AlertCircle, Download, Unlink } from 'lucide-react'
 import { formatMXN, formatDate } from '@/lib/utils'
+import { Revisiones } from './Revisiones'
 import { useToast } from '@/components/Toast'
 import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -47,7 +48,8 @@ interface User { id: number; nombre: string }
 interface Quincena { id: number; codigo: string; fechaInicio: string; fechaFin: string; fechaCierre?: string | null }
 interface MetodoPago { id: number; nombre: string }
 interface Credito { id: number; nombre: string; tipoCredito: string; acreedor: string; activo: boolean; diaPago: number | null }
-interface Transaccion {
+export interface Transaccion {
+  source?: string | null
   id: number; fecha: string; descripcion: string; tipo: 'Gasto' | 'Ingreso' | 'Ahorro'
   direccion: 'Aporte' | 'Retiro' | null
   monto: number; estatus: 'Pagado' | 'Pendiente'; notas: string | null
@@ -153,6 +155,7 @@ function Label({ htmlFor, children }: { htmlFor: string; children: React.ReactNo
 export default function TransaccionesPage() {
   const { toast } = useToast()
 
+  const [revision, refrescarRevision] = useState(0)
   const [txs, setTxs] = useState<Transaccion[]>([])
   const [total, setTotal] = useState(0)
   const [totales, setTotales] = useState({ Gasto: 0, Ingreso: 0, Ahorro: 0, GastoPagado: 0 })
@@ -213,6 +216,19 @@ export default function TransaccionesPage() {
   const [editingTx, setEditingTx] = useState<Transaccion | null>(null)
   const [confirmId, setConfirmId] = useState<number | null>(null)
   const [detailTx, setDetailTx] = useState<Transaccion | null>(null)
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('folio')
+    if (!id || !/^[1-9]\d{0,9}$/.test(id)) return
+    const controller = new AbortController()
+    fetch('/api/transacciones/' + id, {signal:controller.signal})
+      .then(async res => {
+        if (!res.ok) throw new Error()
+        const row = await res.json()
+        if (!controller.signal.aborted) setDetailTx(row)
+      })
+      .catch(() => { if (!controller.signal.aborted) toast('No se pudo abrir el folio solicitado.', 'error') })
+    return () => controller.abort()
+  }, [toast])
   const [pendingDateChange, setPendingDateChange] = useState<{ fecha: string; suggestedQuincenaId: string } | null>(null)
 
   const [form, setForm] = useState(EMPTY_FORM)
@@ -303,6 +319,7 @@ export default function TransaccionesPage() {
       const res = await fetch(`/api/transacciones?${params}`)
       if (silencioso && !res.ok) throw new Error('No se pudieron actualizar las transacciones')
       const json = await res.json()
+      refrescarRevision(n => n + 1)
       setTxs(json.data ?? [])
       setTotal(json.pagination?.total ?? 0)
       setTotales(json.totales ?? { Gasto: 0, Ingreso: 0, Ahorro: 0, GastoPagado: 0 })
@@ -1207,6 +1224,8 @@ export default function TransaccionesPage() {
         {quincenaId !== ALL_QUINCENAS && <QuincenaStatus quincenas={quincenas} selectedId={quincenaId} today={today} />}
       </div>
 
+      <Revisiones periodos={selectedQuincenaIds} editar={openEdit} detalle={setDetailTx} revision={revision} />
+
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="col-span-2 sm:col-span-1 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-center">
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-1">Registros</p>
@@ -1286,14 +1305,13 @@ export default function TransaccionesPage() {
             {txs.map(tx => {
               const catColor = CAT_COLORS[tx.categoria?.nombre] ?? DEFAULT_CAT_COLOR
               return (
-                <button
+                <div
                   key={tx.id}
-                  onClick={() => setDetailTx(tx)}
-                  className="w-full text-left px-4 py-4 bg-white dark:bg-slate-800 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors"
+                  className="relative w-full text-left px-4 py-4 bg-white dark:bg-slate-800 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">{tx.descripcion}</p>
+                      <button type="button" onClick={() => setDetailTx(tx)} className="block max-w-full text-left font-semibold text-slate-800 dark:text-slate-100 truncate after:absolute after:inset-0">{tx.descripcion}</button>
                       <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">{formatDate(tx.fecha)} · {tx.quincena.codigo}</p>
                     </div>
                     <p className={`shrink-0 text-base font-bold tabular-nums ${
@@ -1315,36 +1333,29 @@ export default function TransaccionesPage() {
                         {tx.tipo}
                       </span>
                     )}
-                    {/* role=button y no <button>: la tarjeta entera ya es un
-                        <button>, y anidar uno dentro de otro es HTML invalido. */}
-                    <span
-                      role="button"
-                      tabIndex={0}
+                    <button
+                      type="button"
                       aria-label={`Cambiar línea de presupuesto de ${tx.descripcion}`}
                       onClick={e => { e.stopPropagation(); setLineaMovilTx(tx) }}
-                      onKeyDown={e => {
-                        if (e.key !== 'Enter' && e.key !== ' ') return
-                        e.preventDefault(); e.stopPropagation(); setLineaMovilTx(tx)
-                      }}
-                      className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full cursor-pointer ${
+                      className={`relative inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full cursor-pointer ${
                         tx.presupuestoId
                           ? 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400'
                           : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
                       }`}
                     >
                       {tx.presupuestoId ? <><Check size={11} /> <span className="max-w-48 whitespace-normal break-words">{nombreLinea(tx)}</span></> : <><AlertCircle size={11} /> Sin asignar</>}
-                    </span>
+                    </button>
                     <button
                       onClick={e => { e.stopPropagation(); toggleEstatus(tx) }}
                       disabled={togglingId === tx.id}
-                      className={`ml-auto text-xs font-semibold px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
+                      className={`relative ml-auto text-xs font-semibold px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
                         tx.estatus === 'Pagado' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-200' : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200'
                       } disabled:opacity-50`}
                     >
                       {togglingId === tx.id ? '...' : tx.estatus}
                     </button>
                   </div>
-                </button>
+                </div>
               )
             })}
           </div>

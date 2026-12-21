@@ -60,7 +60,8 @@ export async function origenDeLaPeticion(): Promise<Origen> {
   if (session?.servicio) {
     const h = await headers()
     const id = Number.parseInt(h.get('x-milo-user-id') ?? '', 10)
-    return { userId: Number.isFinite(id) && id > 0 ? id : null, source: h.get('x-milo-actor') === 'mcp' ? 'mcp' : 'telegram-agente' }
+    const actor = h.get('x-milo-actor')
+    return { userId: Number.isFinite(id) && id > 0 ? id : null, source: actor === 'mcp' || actor === 'mcp-revision' ? actor : 'telegram-agente' }
   }
   return { userId: null, source: 'dashboard' }
 }

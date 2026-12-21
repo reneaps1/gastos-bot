@@ -273,15 +273,36 @@ export async function POST(request: Request) {
         !origen.userId || Number(userId) !== origen.userId || typeof source !== 'string' || !/^mcp:[1-9]\d{0,9}$/.test(source))) {
       return NextResponse.json({ error: 'Gasto MCP inválido' }, { status: 400 })
     }
-    if (!esMcp && String(source).startsWith('mcp:')) {
+    const revisada = origen.source === 'mcp-revision'
+    if (revisada) {
+      if (!origen.userId || userId !== origen.userId || !/^rev:[1-9]\d{0,9}$/.test(source) ||
+          !categoria.activo || categoria.tipo !== tipoResuelto || !parsedCuentaId || parsedCreditoId) {
+        return NextResponse.json({error:'Movimiento revisado inválido'}, {status:403})
+      }
+      const row = await prisma.miloAccion.findFirst({where:{
+        id:Number(source.slice(4)),userId:origen.userId,chatId:{startsWith:'rev:'},
+        tipo:'transaccion.registrar',estado:'ejecutando',
+      }})
+      const p = row?.payload as Record<string,unknown> | undefined
+      const operation = tipoResuelto === 'Ingreso' ? 'ingreso' : tipoResuelto === 'Gasto' ? 'abono' : null
+      if (!operation || !p || p._revision !== operation || Object.keys(body).some(k=>k!=='source' && (!(k in p) || p[k]!==body[k])) ||
+          Object.keys(p).some(k=>k!=='_revision' && p[k]!==body[k])) {
+        return NextResponse.json({error:'La propuesta no coincide.'},{status:403})
+      }
+    }
+    if ((!esMcp && String(source).startsWith('mcp:')) || (!revisada && String(source).startsWith('rev:'))) {
       return NextResponse.json({ error: 'Origen reservado' }, { status: 400 })
     }
     const transaccion = await prisma.$transaction(async (tx) => {
-      if (esMcp) {
+      if (esMcp || revisada) {
         const accionId = Number(source.slice(4))
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(48622, ${accionId}::int)`
         const previa = await tx.transaccion.findFirst({ where: { source } })
         if (previa) return previa
+        // La bitácora sobrevive a un borrado, incluso si se perdió la
+        // respuesta del primer POST antes de actualizar milo_acciones.
+        const usada = await tx.auditLog.findFirst({where:{tabla:'milo_altas',registroId:accionId}})
+        if (usada) throw new Error('La propuesta ya se utilizó.')
       }
       const created = await tx.transaccion.create({
         data: {
@@ -312,6 +333,10 @@ export async function POST(request: Request) {
         antes: null, despues: created, campos: CAMPOS_TRANSACCION, origen,
       })
 
+      if (esMcp || revisada) {
+        await tx.auditLog.create({data:{tabla:'milo_altas',registroId:Number(source.slice(4)),operacion:'INSERT',
+          valorNuevo:String(created.id),userId:origen.userId,source:origen.source}})
+      }
       if (pagosData.length > 0) {
         await tx.creditoPago.createMany({
           data: pagosData.map(p => ({ ...p, transaccionId: created.id })),

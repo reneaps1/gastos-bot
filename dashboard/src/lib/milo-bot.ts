@@ -19,14 +19,15 @@ export class MiloBotError extends Error {
   }
 }
 
-function urlDelBot() {
-  const url = (process.env.MILO_BOT_URL || '').trim().replace(/\/$/, '')
+function urlDelBot(base = process.env.MILO_BOT_URL) {
+  const url = (base || '').trim().replace(/\/$/, '')
   if (!/^https:\/\//.test(url) && !/^http:\/\/localhost(:\d+)?$/.test(url)) return null
   return url
 }
 
 export async function llamarBot<T>(ruta: string, body: unknown): Promise<T> {
-  const url = urlDelBot()
+  const url = ruta === '/agente/web/revision' && process.env.MILO_REVIEW_BOT_URL
+    ? urlDelBot(process.env.MILO_REVIEW_BOT_URL) : urlDelBot()
   const token = process.env.MILO_SERVICE_TOKEN
   if (!url || !token) {
     throw new MiloBotError('Milo no está configurado en este dashboard (faltan MILO_BOT_URL o MILO_SERVICE_TOKEN).', 503)
