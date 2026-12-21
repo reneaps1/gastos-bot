@@ -169,10 +169,13 @@ function mount(app, deps, env = process.env, options = {}) {
     res.json(metadata)
   })
   function challenge(res, status, error) {
-    res.set('WWW-Authenticate', `Bearer resource_metadata="${config.metadataUrl}", scope="${SCOPE}"${error ? `, error="${error}"` : ''}`)
+    res.set('WWW-Authenticate', `Bearer resource_metadata="${config.metadataUrl}", scope="${metadata.scopes_supported.join(' ')}"${error ? `, error="${error}"` : ''}`)
     return res.status(status).json({ error: error || 'unauthorized' })
   }
   app.all('/mcp', async (req, res) => {
+    const method = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call'].find(m => m === req.body?.method)
+    let access = 'unauthenticated'
+    res.once('finish', () => console.info('MILO_MCP_REQUEST', method || 'other', res.statusCode, access))
     res.set('Cache-Control', 'no-store')
     const origin = req.get('Origin')
     // El cliente remoto servidor-a-servidor no envia Origin. Si existe, solo
@@ -184,6 +187,7 @@ function mount(app, deps, env = process.env, options = {}) {
     try { auth = await verify(token) } catch { return challenge(res, 401, 'invalid_token') }
     if (!auth?.ok) return auth?.reason === 'scope'
       ? challenge(res, 403, 'insufficient_scope') : res.sendStatus(403)
+    access = auth.canCreateExpense === true ? 'expenses' : 'read'
     if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405)
     if (Date.now() - windowStart >= 60000) { windowStart = Date.now(); count = 0 }
     if (++count > REQUESTS_PER_MINUTE) return res.set('Retry-After', '60').sendStatus(429)
