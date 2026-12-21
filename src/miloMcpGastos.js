@@ -3,7 +3,8 @@ const { z } = require('zod')
 
 const WRITE = 'milo:expenses:create'
 const action = 'transaccion.registrar'
-const name = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u)
+// JSON Schema pierde el flag Unicode. Validar controles solo en el servidor.
+const name = z.string().trim().min(1).max(100).refine(value => !/\p{Cc}/u.test(value))
 
 function registerExpenses(server, { owner, metadataUrl, sender, allowed, expenseDeps, fail, dataResult, readScope }) {
   const schemes = [{ type: 'oauth2', scopes: [readScope, WRITE] }]

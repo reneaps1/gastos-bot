@@ -91,7 +91,7 @@ async function main() {
       scopes_supported: [SCOPE, WRITE], bearer_methods_supported: ['header'] })
     const missing = await post()
     assert.equal(missing.status, 401)
-    assert.match(missing.headers.get('www-authenticate'), /resource_metadata=.*milo:read/)
+    assert.match(missing.headers.get('www-authenticate'), /resource_metadata=.*scope="milo:read milo:expenses:create"/)
     assert.equal((await post('not-a-token')).status, 401)
     assert.equal((await post(await makeToken({ sub: 'unknown' }))).status, 403)
     assert.equal((await post(await makeToken({ scope: 'milo:write' }))).status, 403)
@@ -110,6 +110,10 @@ async function main() {
     const writable = tools.filter(t => !t.annotations.readOnlyHint)
     assert.deepEqual(writable.map(t=>t.name).sort(), ['confirmar_gasto','preparar_gasto'])
     assert.ok(writable.every(t=>t._meta.securitySchemes[0].scopes.includes(WRITE)))
+    for (const t of writable) {
+      assert.equal(t.inputSchema.properties.descripcion.pattern, undefined)
+      assert.equal(t.inputSchema.properties.descripcion.maxLength, 100)
+    }
     const expense = { name:'preparar_gasto', arguments:{ monto: 35.50, descripcion:'Jabón', categoria:'Hogar' } }
     const denied = await client.callTool(expense)
     assert.equal(denied.isError,true)
@@ -121,7 +125,7 @@ async function main() {
       requestInit: {headers:{Authorization:'Bearer '+jwt}},
     }))
     try {
-      for (const bad of [{monto:-1},{monto:1.234},{categoria:'Ingreso'},{categoria:'Ahorro'}]) {
+      for (const bad of [{descripcion:'a\u0000b'},{cuenta:'a\u0085b'},{monto:-1},{monto:1.234},{categoria:'Ingreso'},{categoria:'Ahorro'}]) {
         assert.equal((await writer.callTool({...expense,arguments:{...expense.arguments,...bad}})).isError,true)
       }
       assert.equal(fila,undefined)
