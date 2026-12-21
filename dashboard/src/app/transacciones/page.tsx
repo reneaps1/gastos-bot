@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Search, X, ArrowUpRight, ArrowDownRight, Wallet, Calendar, User, CreditCard, StickyNote, Check, AlertCircle, Download, Unlink } from 'lucide-react'
 import { formatMXN, formatDate } from '@/lib/utils'
 import { Revisiones } from './Revisiones'
+import { Banco } from './Banco'
 import { useToast } from '@/components/Toast'
 import { useAlCambiarDatosMilo } from '@/lib/milo-eventos'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -1224,6 +1225,7 @@ export default function TransaccionesPage() {
         {quincenaId !== ALL_QUINCENAS && <QuincenaStatus quincenas={quincenas} selectedId={quincenaId} today={today} />}
       </div>
 
+      <Banco cuentas={cuentas} users={users} categorias={categorias} actualizar={()=>fetchTxs()} />
       <Revisiones periodos={selectedQuincenaIds} editar={openEdit} detalle={setDetailTx} revision={revision} />
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
