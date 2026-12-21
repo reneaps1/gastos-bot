@@ -70,7 +70,7 @@ function describeDeliveryError(message) {
  * @param {number} input.now  epoch ms (inyectable para pruebas)
  * @returns {{ok: boolean, problems: Array, heal: {url: string}|null}}
  */
-function evaluate({ webhookInfo = null, expectedUrl = null, health = null, status = null, me = null, dashboard = null, platformIncident = null, watchdogHasSecret = true, now = Date.now() } = {}) {
+function evaluate({ webhookInfo = null, expectedUrl = null, health = null, status = null, me = null, dashboard = null, platformIncident = null, watchdogHasSecret = true, persistentQueue = false, now = Date.now() } = {}) {
   const problems = []
   let heal = null
 
@@ -171,11 +171,11 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
     }
 
     const pending = pendientes
-    if (pending > PENDING_THRESHOLD) {
+    if (pending > PENDING_THRESHOLD || (persistentQueue && pending > 0)) {
       problems.push(problem(
         'WEBHOOK_PENDING_BACKLOG',
-        'WARN',
-        `${pending} mensajes encolados sin entregar`,
+        persistentQueue ? 'ERROR' : 'WARN',
+        `Mensajes pendientes de entrega: ${pending}`,
         'Se entregan solos en cuanto el webhook vuelva a responder 200.',
       ))
     }

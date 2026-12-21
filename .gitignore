@@ -16,3 +16,4 @@ skills-lock.json
 data/
 *.xlsm
 *.xlsx
+.telegram-client/

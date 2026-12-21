@@ -4,7 +4,7 @@ require('dotenv').config()
 // Render no preserva node_modules/.prisma entre build y runtime.
 // Prisma 7 necesita DATABASE_URL para generate (prisma.config.ts), aunque no conecta a la DB.
 // SKIP_PRISMA_BOOTSTRAP=1 lo salta (scripts/test-bot-flow.js, que no toca Postgres).
-if (process.env.SKIP_PRISMA_BOOTSTRAP !== '1') {
+if (process.env.SKIP_PRISMA_BOOTSTRAP !== '1' && !require('./telegramBootstrap').ready()) {
   const { execSync } = require('child_process')
   const realDbUrl = process.env.DATABASE_URL
   process.env.DATABASE_URL = realDbUrl || 'postgresql://x:x@localhost:0/x'
@@ -1842,6 +1842,11 @@ app.post('/telegram/webhook', async (req, res) => {
   }
 
   res.sendStatus(200)
+
+  const sentAt = req.body?.message?.date
+  if (Number.isSafeInteger(sentAt)) {
+    console.log(`TELEGRAM_DELIVERY_DELAY: update=${req.body.update_id} seconds=${Math.max(0, Math.floor(Date.now()/1000) - sentAt)}`)
+  }
 
   // Tocar un boton NO puede ser una puerta trasera a la lista blanca: el
   // callback pasa por las mismas puertas que un mensaje (el secreto del webhook

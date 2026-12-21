@@ -176,7 +176,9 @@ async function main() {
   log(`URL esperada del webhook: ${EXPECTED_URL || '(no configurada)'}`)
 
   const me = await telegram('getMe')
-  const webhook = await telegram('getWebhookInfo')
+  let webhook = await telegram('getWebhookInfo')
+  const initialPending = Number(webhook.result?.pending_update_count || 0)
+  const checkedAt = Date.now()
 
   // El servicio solo se consulta si sabemos donde vive. Sin TELEGRAM_SERVICE_URL
   // el watchdog sigue sirviendo: el estado del webhook en Telegram ya delata una
@@ -223,7 +225,19 @@ async function main() {
       : 'Render no reporta ningun incidente abierto (o su status page no contesto).')
   }
 
+  // /health puede despertar al bot. Volver a mirar la cola antes de alertar.
+  let persistentQueue = false
+  if (initialPending > 0) {
+    await dormir(Math.max(0, REINTENTO_MS - (Date.now() - checkedAt)))
+    const latest = await telegram('getWebhookInfo')
+    if (latest.ok && latest.result) {
+      webhook = latest
+      persistentQueue = latest.result.pending_update_count >= initialPending
+      log(`Cola Telegram: ${initialPending} -> ${latest.result.pending_update_count}`)
+    }
+  }
   const verdict = evaluate({
+    persistentQueue,
     webhookInfo: webhook.ok ? webhook.result : null,
     expectedUrl: EXPECTED_URL,
     health,
