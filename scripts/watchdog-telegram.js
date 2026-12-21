@@ -14,7 +14,8 @@
 // servicios contestaron `x-render-routing: hibernate-wake-error` durante horas
 // mientras el watchdog daba verde, porque su propio ping alcanzaba a despertar
 // el servicio justo en ese minuto. Un aviso que acusa al deploy equivocado es
-// casi tan malo como no avisar.
+// casi tan malo como no avisar. Desde el 2026-12-19 hay una segunda firma,
+// `hibernate-rate-limited` (429): Render limita los arranques del plan gratuito.
 //
 // Corre en GitHub Actions cada 30 min (.github/workflows/telegram-watchdog.yml).
 // SIN DEPENDENCIAS: usa `fetch` nativo (Node 18+) para que el workflow no tenga

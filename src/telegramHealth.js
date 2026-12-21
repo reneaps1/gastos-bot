@@ -27,6 +27,15 @@ const PENDING_THRESHOLD = 5
 // "Free services not spinning up".
 const HIBERNATE_HEADER = 'hibernate-wake-error'
 
+// La otra firma del borde (vista desde el 2026-12-19, siempre con un 429): Render
+// ni siquiera intenta despertar el servicio porque esta limitando los arranques.
+// No es un incidente ni un deploy roto. No hay documentacion publica de esta
+// cabecera, asi que no se afirma cual es el limite.
+const RATE_LIMIT_HEADER = 'hibernate-rate-limited'
+
+// Fallos de entrega que se resuelven solos cuando el servicio despierta.
+const TRANSITORIO = /429|50[0234]|Gateway|timeout|timed out/i
+
 const STATUS_PAGE_URL = 'https://status.render.com'
 
 // Una respuesta que el borde de Render contesto por no poder despertar el
@@ -34,7 +43,15 @@ const STATUS_PAGE_URL = 'https://status.render.com'
 // duerme a los 15 min, asi que cada visita es un intento de despertarlo, y
 // cuando Render falla en eso el codigo del repo no tiene nada que ver.
 function noPudoDespertar(probe) {
-  return !!probe && probe.ok === false && String(probe.renderRouting || '').includes(HIBERNATE_HEADER)
+  return fallaConCabecera(probe, HIBERNATE_HEADER) || limitadoPorRender(probe)
+}
+
+function limitadoPorRender(probe) {
+  return fallaConCabecera(probe, RATE_LIMIT_HEADER)
+}
+
+function fallaConCabecera(probe, cabecera) {
+  return !!probe && probe.ok === false && String(probe.renderRouting || '').includes(cabecera)
 }
 
 function problem(code, severity, message, hint) {
@@ -48,7 +65,10 @@ function describeDeliveryError(message) {
   if (/40[14]/.test(message)) {
     return 'La URL del webhook ya no existe en ese servicio. Verifica que el servicio este desplegando el codigo correcto.'
   }
-  if (/50[0234]|Gateway|timeout|timed out/i.test(message)) {
+  if (/429/.test(message)) {
+    return 'Render rechazo la entrega sin despertar el servicio (limita los arranques del plan gratuito). Telegram reintenta solo. La salida de fondo es un plan de pago, que no duerme.'
+  }
+  if (TRANSITORIO.test(message)) {
     return 'El servicio no contesto: esta caido, en crash loop, o tardo demasiado en despertar (plan free de Render).'
   }
   if (/resolve|DNS|SSL|certificate/i.test(message)) {
@@ -81,12 +101,28 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
   //    se vaya a buscar un deploy fallido que no existe.
   const servicioNoDespierta = noPudoDespertar(health)
   const dashboardNoDespierta = noPudoDespertar(dashboard)
-  const plataformaCaida = servicioNoDespierta || dashboardNoDespierta
+  const servicioLimitado = limitadoPorRender(health)
+  const dashboardLimitado = limitadoPorRender(dashboard)
 
-  if (plataformaCaida) {
+  if (servicioLimitado || dashboardLimitado) {
     const afectados = []
-    if (servicioNoDespierta) afectados.push('el bot')
-    if (dashboardNoDespierta) afectados.push('el dashboard')
+    if (servicioLimitado) afectados.push('el bot')
+    if (dashboardLimitado) afectados.push('el dashboard')
+    problems.push(problem(
+      'PLATFORM_RATE_LIMITED',
+      'ERROR',
+      `Render esta limitando los arranques del plan gratuito y no despierta ${afectados.join(' ni ')}. NO ES EL CODIGO: el 429 lo contesta Render y la peticion ni siquiera llega a la app`,
+      'Suele pasar solo en minutos y Telegram reintenta los mensajes. Si se repite, la salida de fondo es un plan de pago, que no duerme el servicio.',
+    ))
+  }
+
+  const servicioCaidoPorRender = servicioNoDespierta && !servicioLimitado
+  const dashboardCaidoPorRender = dashboardNoDespierta && !dashboardLimitado
+
+  if (servicioCaidoPorRender || dashboardCaidoPorRender) {
+    const afectados = []
+    if (servicioCaidoPorRender) afectados.push('el bot')
+    if (dashboardCaidoPorRender) afectados.push('el dashboard')
     // Un solo aviso aunque sean los dos: es una sola causa.
     problems.push(problem(
       'PLATFORM_OUTAGE',
@@ -151,12 +187,12 @@ function evaluate({ webhookInfo = null, expectedUrl = null, health = null, statu
       // entrego todo) y el servicio respondiendo ahora, no es una caida: antes
       // mandaba una alarma falsa al chat cada vez que el bot dormia. Un 403/404
       // (configuracion), una cola atorada o el servicio caido siguen alertando.
-      const transitorio = /50[0234]|Gateway|timeout|timed out/i.test(lastError)
+      const transitorio = TRANSITORIO.test(lastError)
       const yaSeRecupero = transitorio && pendientes === 0 && health != null && health.ok === true
       // Con la plataforma caida este error ya quedo explicado arriba, y su
       // pista ("deploy fallido, crash loop") mandaria a buscar donde no es.
       // La cola de mensajes SI se sigue reportando: dice cuantos esperan.
-      // Se ata a `servicioNoDespierta`, no a `plataformaCaida`: este error habla
+      // Se ata a `servicioNoDespierta`, no al dashboard: este error habla
       // del BOT. Si el que Render no despierta es solo el dashboard, un 502 de
       // entrega del bot sigue siendo una pista legitima y se reporta.
       const esConsecuenciaDeLaPlataforma = servicioNoDespierta && transitorio
@@ -296,8 +332,10 @@ function formatAlert({ problems, healed = null, serviceName = 'el bot' }) {
   // caida de Render manda a Rene a revisar su propio codigo; lo primero que
   // necesita saber es que no es suyo.
   const esPlataforma = problems.some(p => p.code === 'PLATFORM_OUTAGE')
+  const esLimite = problems.some(p => p.code === 'PLATFORM_RATE_LIMITED')
   const titulo = esPlataforma
     ? 'Caida de Render, no de tu sistema'
+    : esLimite ? 'Render no esta despertando tus servicios'
     : `Milo no esta respondiendo (${serviceName})`
   const lines = [titulo, '']
 
@@ -313,4 +351,4 @@ function formatAlert({ problems, healed = null, serviceName = 'el bot' }) {
   return lines.join('\n')
 }
 
-module.exports = { evaluate, hasErrors, formatAlert, describeDeliveryError, noPudoDespertar, ERROR_WINDOW_MS, PENDING_THRESHOLD, HIBERNATE_HEADER, STATUS_PAGE_URL }
+module.exports = { evaluate, hasErrors, formatAlert, describeDeliveryError, noPudoDespertar, limitadoPorRender, ERROR_WINDOW_MS, PENDING_THRESHOLD, HIBERNATE_HEADER, STATUS_PAGE_URL }

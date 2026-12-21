@@ -306,6 +306,7 @@ curl -s -o /dev/null -D - https://gastos-dashboard-tfxp.onrender.com/login | gre
 |---|---|---|
 | Tarda mas de un minuto y luego carga | Arranque en frio del plan free (`npm start` corre `prisma generate` y tres pasos de migracion antes de Next) | Esperar y recargar |
 | `x-render-routing: hibernate-wake-error` en menos de un segundo, `content-length: 0`, y **los otros servicios free igual** | Render no logra despertar instancias free | Revisar `status.render.com`; no hay nada que arreglar en el repo |
+| `429` con `x-render-routing: hibernate-rate-limited` | Render limita los arranques del plan free y no intenta despertar el servicio (ver "Milo dormido: Render limita los arranques") | Nada en el repo. Pasa solo en minutos; si se repite, plan de pago |
 | `429` en menos de medio segundo a una llamada del bot | El dashboard dormido (ver "El dashboard dormido le contesta 429 al bot") | Ya lo maneja `src/dashboardApi.js` |
 
 La prueba de que es de plataforma y no nuestra: el mismo `curl` contra
@@ -362,6 +363,32 @@ node scripts/watchdog-telegram.js --dry-run
   todos** los servicios gratuitos hasta el mes siguiente: el remedio seria peor
   que la enfermedad. Y ese dia no habria servido de nada, porque el problema no
   era que estuvieran dormidos sino que Render no los podia despertar.
+
+#### Milo dormido: Render limita los arranques (2026-12-19 al 21)
+
+Rene reporto que Milo se quedaba dormido y no respondia. El bot despierto
+funcionaba bien; lo que fallaba era despertarlo. Desde el 2026-12-19 04:33 UTC, el
+borde de Render contesta a veces **429 con `x-render-routing:
+hibernate-rate-limited`** en vez de arrancar el servicio.
+
+- Entre el 19 y el 21 hubo al menos 10 rechazos con hora distinta en
+  `TELEGRAM_WEBHOOK_LAST_ERROR`. Es un minimo: Telegram solo guarda el ultimo.
+- Desde el ultimo rechazo hasta que entro el mensaje pasaron de 1.5 a 2.5
+  minutos; la espera completa es mayor. Los mensajes llegan de golpe al despertar.
+- El update `388083299` (rechazo del 2026-12-20 17:17 UTC) nunca aparecio en los
+  logs: posible mensaje perdido, sin confirmar.
+- Acortar el arranque (#177) ayuda con el `Read timeout expired`, no con esto: el
+  429 ocurre antes de que corra nuestro codigo.
+- No se sabe cual es el limite ni si es por servicio o por cuenta. Render no lo
+  documenta, y habia 12 servicios free en el workspace.
+
+El watchdog lo llamaba `SERVICE_DOWN` ("deploy fallido, crash loop"). Ahora emite
+`PLATFORM_RATE_LIMITED`, y un 429 de entrega ya recuperado (cola vacia y `/health`
+bien) no alerta. Un 429 **sin** esa cabecera sigue siendo `SERVICE_DOWN`.
+
+Como confirmar que quedo resuelto tras pasar a un plan de pago: un mensaje despues
+de 30 minutos sin uso entra con `TELEGRAM_DELIVERY_DELAY` de pocos segundos y sin
+un arranque nuevo en los logs.
 
 La causa de fondo sigue en pie y no se arregla desde el repo: los tres web
 services estan en el plan gratuito, que los duerme a los 15 minutos sin trafico.
@@ -626,12 +653,12 @@ navegador -> /api/milo/* (dashboard, sesion) -> MILO_BOT_URL/agente/web* (bot, t
 - **Quien habla**: el dashboard tiene un solo login, sin relacion con `users`. La primera vez el chat pregunta "¿Quien eres?" y lo recuerda en el dispositivo; ese nombre es el actor de la bitacora.
 - Tras una accion confirmada, el chat dispara `milo:datos-cambiaron` (`dashboard/src/lib/milo-eventos.ts`) y `useResumenQuincena` y Transacciones recargan solos.
 - Cada pregunta deja `TELEGRAM_QA` con `route: "web"` (o `web-fallo`), para medir igual que Telegram.
-- La primera pregunta puede tardar hasta un minuto si `gastos-bot` esta dormido (plan free); el chat lo avisa.
+- La primera pregunta puede tardar hasta un minuto si `milo-telegram-bot` esta dormido (plan free); el chat lo avisa.
 - Pruebas: `scripts/test-agente-web.js` (rutas del bot, puerta del proxy del dashboard y una vuelta completa dashboard -> bot).
 
 | Variable | Servicio | Valor |
 |---|---|---|
-| `MILO_BOT_URL` | `gastos-dashboard` | `https://gastos-bot-csca.onrender.com` (sin default: sin ella el chat contesta "Milo no esta configurado") |
+| `MILO_BOT_URL` | `gastos-dashboard` | `https://milo-telegram-bot.onrender.com` (el que tiene las llaves de IA; `gastos-bot` arranca con `agente=APAGADO`. Verificado en `MILO_BOT_ENLACE` el 2026-12-21; sin default: sin ella el chat contesta "Milo no esta configurado") |
 | `MILO_SERVICE_TOKEN` | los tres | el mismo valor (ya configurado) |
 
 #### Milo sigue el hilo de la conversacion (2026-11-14)

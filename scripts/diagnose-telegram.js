@@ -22,7 +22,7 @@
 
 require('dotenv').config()
 const axios = require('axios')
-const { describeDeliveryError, noPudoDespertar, STATUS_PAGE_URL } = require('../src/telegramHealth')
+const { describeDeliveryError, noPudoDespertar, limitadoPorRender, STATUS_PAGE_URL } = require('../src/telegramHealth')
 
 const args = process.argv.slice(2)
 function flag(name) {
@@ -237,7 +237,13 @@ async function main() {
         // watchdog dice "es Render" y esto dice "tu servicio esta caido", el
         // diagnostico deja de servir justo cuando mas importa. La regla vive en
         // src/telegramHealth.js y aqui se reusa.
-        if (noPudoDespertar({ ok: false, renderRouting: routing })) {
+        if (limitadoPorRender({ ok: false, renderRouting: routing })) {
+          note(
+            'ERROR',
+            `Render esta limitando los arranques del plan gratuito (${path} contesto ${error.response?.status} con x-render-routing: ${routing}).`,
+            'NO es el codigo: la peticion ni llega a la app, asi que no deja logs. Suele pasar solo en minutos; si se repite, la salida de fondo es un plan de pago, que no duerme el servicio.',
+          )
+        } else if (noPudoDespertar({ ok: false, renderRouting: routing })) {
           note(
             'ERROR',
             `Render no logro despertar el servicio (${path} contesto ${error.response?.status} con x-render-routing: ${routing}).`,

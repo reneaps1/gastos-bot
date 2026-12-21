@@ -385,6 +385,47 @@ check('sin markdown que Telegram pueda romper', !/[*_`[\]]/.test(alertaPlataform
 const alertaNormal = formatAlert({ problems: v1.problems, healed: null, serviceName: 'milo-telegram-bot' })
 check('una caida normal conserva el titulo de siempre', /Milo no esta respondiendo/.test(alertaNormal), alertaNormal)
 
+console.log('\n=== X: Render limita los arranques del plan gratuito (2026-12-19 al 21) ===')
+// El borde de Render contesto 429 con `x-render-routing: hibernate-rate-limited`:
+// no intento despertar el servicio. No hay incidente ni deploy roto, y tampoco
+// llega nada a la app. El watchdog lo llamaba SERVICE_DOWN.
+const LIMITADO = { ok: false, status: 429, renderRouting: 'hibernate-rate-limited' }
+const error429 = (pendientes, minutos = 4) => ({
+  url: URL_OK,
+  pending_update_count: pendientes,
+  last_error_message: 'Wrong response from the webhook: 429 Too Many Requests',
+  last_error_date: haceMinutos(minutos),
+})
+const x1 = evaluate({ ...SANO, health: LIMITADO, status: null, webhookInfo: error429(2), persistentQueue: true })
+check('detecta PLATFORM_RATE_LIMITED', codigos(x1).includes('PLATFORM_RATE_LIMITED'), JSON.stringify(codigos(x1)))
+check('es ERROR (avisa al chat)', hasErrors(x1.problems))
+check('NO lo llama SERVICE_DOWN', !codigos(x1).includes('SERVICE_DOWN'), JSON.stringify(codigos(x1)))
+check('NO lo llama incidente de Render', !codigos(x1).includes('PLATFORM_OUTAGE'), JSON.stringify(codigos(x1)))
+check('no repite el error de entrega', !codigos(x1).includes('WEBHOOK_DELIVERY_ERROR'), JSON.stringify(codigos(x1)))
+check('SI reporta los mensajes en espera', codigos(x1).includes('WEBHOOK_PENDING_BACKLOG'), JSON.stringify(codigos(x1)))
+const pistaX1 = x1.problems.find(p => p.code === 'PLATFORM_RATE_LIMITED')?.hint || ''
+check('la pista da la salida: plan de pago', /plan de pago/.test(pistaX1), pistaX1)
+const alertaX1 = formatAlert({ problems: x1.problems, serviceName: 'milo-telegram-bot' })
+check('el titulo dice que Render no lo despierta', /^Render no esta despertando/.test(alertaX1), alertaX1)
+check('sin markdown que Telegram pueda romper', !/[*_`[\]]/.test(alertaX1), alertaX1)
+
+const x2 = evaluate({ ...SANO, health: { ok: false, status: 429 }, status: null })
+check('un 429 sin la cabecera sigue siendo SERVICE_DOWN', codigos(x2).includes('SERVICE_DOWN'), JSON.stringify(codigos(x2)))
+check('y no acusa a Render', !codigos(x2).includes('PLATFORM_RATE_LIMITED'), JSON.stringify(codigos(x2)))
+
+// Las corridas del 2026-12-19 al 21: el mensaje ya se habia entregado.
+const x3 = evaluate({ ...SANO, webhookInfo: error429(0) })
+check('un 429 ya recuperado no alerta', x3.ok === true, JSON.stringify(codigos(x3)))
+const x4 = evaluate({ ...SANO, webhookInfo: error429(1) })
+check('un 429 con mensajes en cola SI alerta', codigos(x4).includes('WEBHOOK_DELIVERY_ERROR'), JSON.stringify(codigos(x4)))
+check('y la pista explica el 429', /plan gratuito/.test(x4.problems[0].hint || ''), x4.problems[0].hint)
+
+const x5 = evaluate({ ...SANO, dashboard: LIMITADO })
+check('dashboard limitado = un solo aviso, sin DASHBOARD_DOWN', JSON.stringify(codigos(x5)) === '["PLATFORM_RATE_LIMITED"]', JSON.stringify(codigos(x5)))
+check('nombra al dashboard y no al bot', /dashboard/.test(x5.problems[0].message) && !/el bot/.test(x5.problems[0].message), x5.problems[0].message)
+const x6 = evaluate({ ...SANO, health: LIMITADO, status: null, dashboard: { ok: false, status: 503, renderRouting: 'hibernate-wake-error' } })
+check('causas distintas = cada una con su nombre', JSON.stringify(codigos(x6)) === '["PLATFORM_OUTAGE","PLATFORM_RATE_LIMITED"]', JSON.stringify(codigos(x6)))
+
 console.log('\n=== L: el mensaje de alerta es legible y accionable ===')
 const alerta = formatAlert({ problems: d.problems, healed: null, serviceName: 'milo-telegram-bot' })
 check('nombra el servicio', alerta.includes('milo-telegram-bot'), alerta)
