@@ -435,7 +435,7 @@ const TIPOS = {
 
     async ejecutar(payload, ctx) {
       const creada = await dashboardApi.llamar('POST', '/api/transacciones', {
-        body: { ...payload, source: ctx.canal === 'mcp' ? 'mcp:' + ctx.accionId : ctx.canal === 'web' ? 'web-milo' : 'telegram' },
+        body: { ...payload, source: ctx.canal === 'revision' ? 'rev:' + ctx.accionId : ctx.canal === 'mcp' ? 'mcp:' + ctx.accionId : ctx.canal === 'web' ? 'web-milo' : 'telegram' },
         actor: ctx.actor,
         userId: ctx.userId,
       })
@@ -588,8 +588,9 @@ const TIPOS = {
       if (!mismaHuella(huella(tx), payload.huella)) {
         throw new Error('El movimiento cambió desde que te lo propuse. Pídemelo otra vez para ver los datos actuales.')
       }
+      if (ctx.canal === 'revision' && tx.userId !== ctx.userId) throw new Error('Titular distinto.')
       await dashboardApi.llamar('PUT', `/api/transacciones/${payload.id}`, {
-        body: payload.cambios,
+        body: ctx.canal === 'revision' ? { ...payload.cambios, revisionId:ctx.accionId } : payload.cambios,
         actor: ctx.actor,
         userId: ctx.userId,
       })
@@ -871,8 +872,44 @@ async function proponer(tipo, args, ctx = {}) {
   if (!def) return { ok: false, error: `Acción desconocida: ${tipo}` }
   if (ctx.chatId == null) return { ok: false, error: 'Solo puedo proponer cambios desde un chat con botones (Telegram o el dashboard).' }
 
-  const preparado = await def.preparar(args || {}, ctx)
+  const revision = ctx.canal === 'revision'
+  if (revision !== String(ctx.chatId).startsWith('rev:')) return { ok:false, error:'Canal inválido.' }
+  if (revision && (!ctx.userId || require('./miloRevision').operations[ctx.operation]?.type !== tipo)) {
+    return { ok:false, error:'Operación no autorizada.' }
+  }
+  const preparado = revision && ctx.operation === 'deshacer_edicion'
+    ? await invertirEdicion(args.undoId, ctx)
+    : await def.preparar(args || {}, ctx)
   if (!preparado.ok) return { ok: false, error: preparado.error }
+
+  if (revision) {
+    const p = preparado.payload
+    p._revision = ctx.operation
+    if (tipo === 'transaccion.registrar') {
+      const ingreso = ctx.operation === 'ingreso'
+      if (p.userId !== ctx.userId || p.tipo !== (ingreso ? 'Ingreso' : 'Gasto') || !p.cuentaId || p.creditoId) {
+        return { ok:false, error:'Revisa categoría y cuenta de la operación.' }
+      }
+      if (!ingreso) {
+        const debts = await prisma.deuda.findMany()
+        const hits = debts.filter(d => args.creditor.toLowerCase().includes(d.acreedor.toLowerCase()))
+        if (hits.length !== 1 || !hits[0].activo || hits[0].acreedor.toLowerCase() !== args.creditor.toLowerCase()) {
+          return { ok:false, error:'Acreedor inexistente o ambiguo. Revisa Deudas.' }
+        }
+        p.notas = hits[0].acreedor
+      }
+    }
+    if (tipo === 'presupuesto.traspasar' && !p.origenId) return {ok:false,error:'Indica una partida de origen.'}
+    if (tipo === 'transaccion.editar') {
+      const tx = await cargarMovimiento(p.id)
+      if (!tx || tx.userId !== ctx.userId || tx.creditoId || p.cambios.creditoId || tx.tipo === 'Ahorro' ||
+          !mismaHuella(huella(tx), p.huella)) return { ok:false, error:'La edición requiere un movimiento propio vigente sin crédito ni ahorro.' }
+      if (p.cambios.quincenaId && p.huella.presupuestoId && p.cambios.presupuestoId === undefined) {
+        p.cambios.presupuestoId = null
+        preparado.resumen += '\n• Se quitará la línea de la quincena anterior.'
+      }
+    }
+  }
 
   // `_autor`: quien pidio el cambio (id de Telegram). En un grupo solo esa
   // persona (o un administrador) puede confirmarlo. Va en el payload para no
@@ -986,9 +1023,26 @@ function esAdministrador(nombre) {
   return Boolean(nombre) && admins.includes(normalize(nombre))
 }
 
+async function invertirEdicion(id, ctx) {
+  const row = await prisma.miloAccion.findUnique({where:{id}})
+  if (!row || row.estado !== 'ejecutada' || row.tipo !== 'transaccion.editar' ||
+      row.chatId !== ctx.chatId || row.userId !== ctx.userId || row.payload?._revision !== 'edicion') {
+    return {ok:false,error:'Edición no disponible.'}
+  }
+  const old = row.payload
+  const tx = await cargarMovimiento(old.id)
+  if (!tx || tx.userId !== ctx.userId || !mismaHuella(huella(tx), {...old.huella,...old.cambios})) {
+    return {ok:false,error:'El movimiento cambió después de la edición.'}
+  }
+  const cambios = Object.fromEntries(Object.keys(old.cambios).map(key => [key, old.huella[key]]))
+  const detalle = Object.keys(cambios).map(k => k + ': ' + (old.cambios[k] ?? '—') + ' → ' + (cambios[k] ?? '—'))
+  return {ok:true,payload:{id:tx.id, cambios, huella:huella(tx)},
+    resumen:['Deshacer edición #' + id + ' del movimiento #' + tx.id, row.resumen, 'Restaurar:', ...detalle].join('\n')}
+}
+
 function sinMetadatos(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload
-  const { _autor, ...resto } = payload
+  const { _autor, _revision, ...resto } = payload
   return resto
 }
 
@@ -1000,6 +1054,11 @@ async function confirmar({ accionId, chatId, userId = null, actor = 'telegram', 
 
   let fila = await prisma.miloAccion.findUnique({ where: { id } })
   if (!fila || fila.chatId !== String(chatId)) return { ok: false, texto: 'Esa acción no existe.' }
+  if (fila.chatId.startsWith('rev:') || canal === 'revision') {
+    if (canal !== 'revision' || !fila.chatId.startsWith('rev:') || !userId || fila.userId !== userId ||
+        actor !== 'mcp-revision' || require('./miloRevision').operations[fila.payload?._revision]?.type !== fila.tipo ||
+        fila.estado !== 'pendiente') return { ok:false, texto:'Revisión no disponible. Comprueba el resultado antes de solicitar otra.' }
+  }
   if (fila.chatId.startsWith('mcp:') || canal === 'mcp') {
     if (canal !== 'mcp' || !fila.chatId.startsWith('mcp:') || fila.tipo !== 'transaccion.registrar' ||
         fila.payload?.tipo !== 'Gasto' || fila.userId !== userId) return { ok: false, texto: 'Acción no permitida.' }

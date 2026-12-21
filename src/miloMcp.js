@@ -4,6 +4,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js')
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js')
 const { z } = require('zod')
 
+const review = require('./miloRevision')
 const SCOPE = 'milo:read'
 const MAX_RESULT_BYTES = 64000
 const REQUESTS_PER_MINUTE = 60
@@ -32,6 +33,7 @@ function readConfig(env = process.env) {
   if (!sender || sender.length > 50) throw new Error('Falta MILO_MCP_OWNER_NAME valido')
   return { resource: resource.href, origin: resource.origin, issuer: env.MILO_MCP_ISSUER.trim(),
     jwks: jwks.href, subject, sender,
+    review: env.MILO_MCP_REVIEW_ENABLED === 'true', readOnly: env.MILO_MCP_READ_ONLY === 'true',
     metadataUrl: `${resource.origin}/.well-known/oauth-protected-resource/mcp` }
 }
 
@@ -54,7 +56,7 @@ function createTokenVerifier(config, { keySet } = {}) {
     if (payload.sub !== config.subject) return { ok: false, reason: 'forbidden' }
     const scopes = typeof payload.scope === 'string' ? payload.scope.split(/\s+/) : []
     if (!scopes.includes(SCOPE)) return { ok: false, reason: 'scope' }
-    return { ok: true, canCreateExpense: scopes.includes(WRITE) }
+    return { ok: true, permissions: scopes, canCreateExpense: scopes.includes(WRITE) }
   }
 }
 
@@ -86,8 +88,8 @@ function dataResult(result) {
 
 // Todas las herramientas estan fijadas en codigo, nunca se permite que el
 // cliente elija un nombre arbitrario para executeTool. El contexto es vacio.
-function createServer({ financeAgent, executeReadTool, sender, agentGate, owner, metadataUrl, allowed, expenseDeps }) {
-  const server = new McpServer({ name: 'milo', version: '1.1.0' })
+function createServer({ financeAgent, executeReadTool, sender, agentGate, owner, metadataUrl, allowed, expenseDeps, settings, permissions = [] }) {
+  const server = new McpServer({ name: 'milo', version: '1.2.0' })
   const config = (title, description, inputSchema) => ({
     title, description, inputSchema, annotations,
     _meta: { securitySchemes },
@@ -141,7 +143,8 @@ function createServer({ financeAgent, executeReadTool, sender, agentGate, owner,
   }, 'get_upcoming_payments')
   read('consultar_creditos', 'Creditos activos', 'Creditos y pagos pendientes registrados en Milo; saldo principal estimado, no saldo bancario.', {}, 'list_credits')
   read('consultar_ahorros', 'Ahorros y metas', 'Apartados activos de ahorro, metas, saldo y avance de acuerdo con los movimientos registrados.', {}, 'list_savings')
-  registerExpenses(server, { owner, sender, allowed, expenseDeps, fail, dataResult, readScope: SCOPE })
+  registerExpenses(server, { owner, sender, allowed, expenseDeps, fail, dataResult, readScope: SCOPE, readOnly: settings?.readOnly })
+  if (settings?.review) review.register(server, { config:settings, permissions, expenseDeps, fail, dataResult, readScope:SCOPE })
   return server
 }
 
@@ -154,6 +157,7 @@ function mount(app, deps, env = process.env, options = {}) {
     return false
   }
   if (!config) return false
+  if (config.review) review.mountReview(app, config, deps.expenseDeps)
   const verify = options.verify || createTokenVerifier(config)
   let activeAgent = false
   const agentGate = {
@@ -163,13 +167,13 @@ function mount(app, deps, env = process.env, options = {}) {
   let windowStart = Date.now(), count = 0
   const metadata = {
     resource: config.resource, authorization_servers: [config.issuer],
-    scopes_supported: [SCOPE, WRITE], bearer_methods_supported: ['header'],
+    scopes_supported: config.readOnly ? [SCOPE] : [SCOPE, WRITE, ...(config.review ? review.scopes : [])], bearer_methods_supported: ['header'],
   }
   app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (_req, res) => {
     res.json(metadata)
   })
   function challenge(res, status, error) {
-    res.set('WWW-Authenticate', `Bearer resource_metadata="${config.metadataUrl}", scope="${metadata.scopes_supported.join(' ')}"${error ? `, error="${error}"` : ''}`)
+    res.set('WWW-Authenticate', `Bearer resource_metadata="${config.metadataUrl}", scope="${config.readOnly ? SCOPE : SCOPE + ' ' + WRITE}"${error ? `, error="${error}"` : ''}`)
     return res.status(status).json({ error: error || 'unauthorized' })
   }
   app.all('/mcp', async (req, res) => {
@@ -187,14 +191,14 @@ function mount(app, deps, env = process.env, options = {}) {
     try { auth = await verify(token) } catch { return challenge(res, 401, 'invalid_token') }
     if (!auth?.ok) return auth?.reason === 'scope'
       ? challenge(res, 403, 'insufficient_scope') : res.sendStatus(403)
-    access = auth.canCreateExpense === true ? 'expenses' : 'read'
+    access = config.readOnly ? 'read' : auth.permissions?.some(s => review.scopes.includes(s)) ? 'review' : auth.canCreateExpense === true ? 'expenses' : 'read'
     if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405)
     if (Date.now() - windowStart >= 60000) { windowStart = Date.now(); count = 0 }
     if (++count > REQUESTS_PER_MINUTE) return res.set('Retry-After', '60').sendStatus(429)
 
     // Transport sin estado: servidor de protocolo nuevo por cada POST. La
     // sesion de ChatGPT no se usa como identidad ni como memoria de Milo.
-    const server = createServer({ ...deps, sender: config.sender, agentGate,
+    const server = createServer({ ...deps, sender: config.sender, agentGate, settings:config, permissions:auth.permissions,
       metadataUrl: config.metadataUrl, owner: config.issuer + '|' + config.subject, allowed: auth.canCreateExpense === true })
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, enableJsonResponse: true,
