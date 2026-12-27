@@ -52,8 +52,10 @@ async function messageExists(waMessageId) {
   return !!msg
 }
 
-async function saveMessage({ waMessageId, fromNumber, fromName, userId, body, tipo, procesado, transaccionId, error, fechaMensaje }) {
-  return prisma.whatsappMessage.create({
+// `cliente` permite escribir dentro de un prisma.$transaction (ver
+// src/grupoWhatsapp.js: movimiento y mensaje se guardan juntos o no se guardan).
+async function saveMessage({ waMessageId, fromNumber, fromName, userId, body, tipo, procesado, transaccionId, error, fechaMensaje }, cliente = prisma) {
+  return cliente.whatsappMessage.create({
     data: {
       waMessageId,
       fromNumber,
@@ -69,15 +71,15 @@ async function saveMessage({ waMessageId, fromNumber, fromName, userId, body, ti
   })
 }
 
-async function saveTransaccion({ fecha, quincenaId, quincenaConsumoId, userId, descripcion, categoriaId, clasificacion, tipo, direccion, monto, metodoPagoId, creditoId, fechaPagoProgramada, estatus, notas, source }) {
+async function saveTransaccion({ fecha, quincenaId, quincenaConsumoId, userId, descripcion, categoriaId, clasificacion, tipo, direccion, monto, metodoPagoId, creditoId, fechaPagoProgramada, estatus, notas, source }, cliente = prisma) {
   // Red de seguridad: sin importar que tipo haya decidido el parser/Gemini,
   // toda transaccion de una categoria "Ahorro" debe quedar con tipo:'Ahorro'
   // (ver tipoAhorro.js) para que el resumen de quincena y las cards del
   // dashboard, que agregan por tipo, siempre la vean.
-  const categoria = await prisma.categoria.findUnique({ where: { id: categoriaId } })
+  const categoria = await cliente.categoria.findUnique({ where: { id: categoriaId } })
   const { tipo: tipoResuelto, direccion: direccionResuelta } = resolverTipoYDireccion(categoria?.tipo, tipo, direccion)
 
-  return prisma.transaccion.create({
+  return cliente.transaccion.create({
     data: {
       fecha,
       quincenaId,

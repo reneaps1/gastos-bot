@@ -76,6 +76,7 @@ const agenteWeb = require('./agenteWeb')
 const claude = require('./claude')
 const { clasificarMensaje } = require('./telegramRouting')
 const memoriaMilo = require('./memoriaMilo')
+const grupoWhatsapp = require('./grupoWhatsapp')
 
 // Un gasto registrado tambien es parte de la platica: sin esto, "cambia ese a
 // 250" justo despues de "200 super" no sabia de que movimiento se hablaba.
@@ -973,6 +974,22 @@ app.post('/webhook', async (req, res) => {
     console.error('Webhook error:', error)
   }
 })
+
+// Pagos escritos en un grupo de WhatsApp. Los manda lector-whatsapp/, no Meta.
+// Sin GRUPO_WHATSAPP_TOKEN la ruta contesta 403 a todo.
+app.post('/grupo/mensaje', grupoWhatsapp.crear({
+  prisma,
+  db,
+  quincenas: require('./quincenas'),
+  aiRouter,
+  financeAgent,
+  clasificador,
+  cuentas,
+  lineasPara,
+  assignLine,
+  assignAccount,
+  tiposConLinea: TIPOS_CON_LINEA,
+}).ruta)
 
 // "el gasto de suerox mandalo a diversion": encuentra el movimiento real y
 // PROPONE el cambio con un boton. Nunca escribe: la escritura vive en el

@@ -1,0 +1,19 @@
+{
+  "name": "lector-whatsapp",
+  "private": true,
+  "type": "module",
+  "description": "Lee un grupo de WhatsApp y manda los pagos a Milo. Corre en Cloudflare (Durable Object, plan gratis).",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs prueba && node test/lector.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "baileys": "7.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "miniflare": "^4.0.0",
+    "wrangler": "^4.0.0"
+  }
+}
