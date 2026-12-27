@@ -255,6 +255,28 @@ Reglas para que no se peleen:
 - `TELEGRAM_ALLOWED_CHAT_IDS` es fail-closed: vacia, el bot recibe los mensajes y los descarta **en silencio**. Al arrancar avisa con `TELEGRAM_ALLOWED_CHAT_IDS is empty`, y cada mensaje descartado deja `TELEGRAM_UNAUTHORIZED_CHAT` con el chat id exacto que hay que agregar. Esa es la forma mas rapida de averiguar el id de un chat: mandarle un mensaje al bot y leer el log.
 - El modo privacidad de Telegram **no aplica en chats privados**. Si el bot no contesta en un chat privado autorizado, el servicio esta caido: no hay otra explicacion.
 
+### Grupo de WhatsApp: el lector (2026-12-27)
+
+Rene quiere escribir los pagos en su grupo de WhatsApp y que Milo los registre como en Telegram. El webhook oficial de Meta (`/webhook`) no puede leer un grupo existente, asi que son dos piezas:
+
+1. **`lector-whatsapp/`** corre en Cloudflare (Worker `milo-whatsapp`, un Durable Object). Mantiene un **numero aparte** conectado como dispositivo vinculado con Baileys y manda cada texto del grupo a Milo.
+2. **`POST /grupo/mensaje`** (`src/grupoWhatsapp.js`) en `milo-telegram-bot`. Decide si es un pago, lo guarda y devuelve la respuesta que el lector publica en el grupo.
+
+- **No es la API oficial.** WhatsApp puede bloquear el numero del bot: por eso nunca se vincula el numero personal de nadie.
+- **Por que Cloudflare y no Render**: el lector debe estar conectado 24/7 y las horas gratis de Render se comparten entre todos los servicios de la cuenta. Un Durable Object encendido todo el dia gasta cerca de 11,000 de los 13,000 GB-s diarios gratis: **no cabe un segundo lector** en esa cuenta.
+- **Quien puede registrar**: solo usuarios con `phone_whatsapp` (se comparan los ultimos 10 digitos). El primer mensaje de uno de ellos fija el grupo; se cambia en el panel.
+- **Un mensaje, una vez**: transaccion y `whatsapp_messages` se guardan juntas y `wa_message_id` es unico, asi que el lector reintenta sin duplicar. Si Milo no contesta, el texto espera en la cola y a las 48 horas se avisa en el grupo.
+- **La platica del grupo no se guarda**: si no es pago ni empieza con "Milo", se ignora y se borra de la cola. Fotos y audios sin texto se ignoran.
+- **Linea y cuenta**: se aplica la linea sugerida y la cuenta habitual, como en Telegram, y se dice en la respuesta. La regla de no fijar `presupuestoId` sigue vigente solo para `/webhook`.
+- **Desplegar**: `npm ci && npm run deploy` en `lector-whatsapp/` (`wrangler.jsonc` ya trae la configuracion). Un merge a `main` NO actualiza Cloudflare.
+- **Panel**: `https://milo-whatsapp.<subdominio>.workers.dev/<PANEL_KEY>`. Quien tenga ese enlace puede vincular un numero: es una llave, no se comparte.
+
+| Variable | Donde | Para que |
+|---|---|---|
+| `GRUPO_WHATSAPP_TOKEN` | `milo-telegram-bot` | sin ella la ruta responde 403 a todo |
+| `MILO_TOKEN` | Cloudflare | el mismo valor que la anterior |
+| `MILO_URL`, `PANEL_KEY` | Cloudflare | URL de Milo y llave del panel |
+
 ### CI: los tests corren en cada PR
 
 `.github/workflows/ci.yml` corre `npm test` (las tres suites: WhatsApp, Telegram y watchdog) en cada pull request y en cada push a `main`.

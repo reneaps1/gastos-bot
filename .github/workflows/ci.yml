@@ -56,3 +56,23 @@ jobs:
       # Ninguna toca la red ni Postgres -- usan dobles en memoria que imitan al
       # motor real.
       - run: npm test
+
+  # El lector de WhatsApp tiene sus propias dependencias y corre en Cloudflare,
+  # no en Render. El build de verdad se compila tambien: truena si una version
+  # nueva de Baileys mueve las piezas que se cambian para Workers.
+  lector-whatsapp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: lector-whatsapp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: lector-whatsapp/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

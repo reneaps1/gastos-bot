@@ -1,0 +1,4 @@
+# El mismo valor que GRUPO_WHATSAPP_TOKEN en milo-telegram-bot
+MILO_TOKEN=""
+# Llave larga al azar: es la direccion privada del panel
+PANEL_KEY=""
